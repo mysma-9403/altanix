@@ -105,3 +105,14 @@ jobs:
         with:
           version: local
           publish: 'false'
+
+      - name: Action smoke test (download path, latest release binary)
+        uses: ./
+        with:
+          version: latest
+          llm_provider: none
+          publish: 'false'
+          fail_on: none
+          report_dir: .ai-review-output/latest
+          sarif_file: altanix-latest.sarif
+          extra_args: --diff-file examples/demo-repo/PR_WALKTHROUGH.diff

@@ -84,6 +84,14 @@ The gate (`fail_on`) is enforced after SARIF upload, so the upload happens even
 when the job fails. Exit code 2 (the review could not run) fails the step
 immediately.
 
+## Large pull requests
+
+GitHub refuses to render the unified diff of pull requests with more than 300
+files or roughly 20,000 changed lines. Altanix then rebuilds the diff from the
+pull request files API (up to 3,000 files); files whose patch GitHub withholds
+are listed as skipped binaries. The character budget (`max_diff_chars`) still
+applies, so the review names the files it could not read.
+
 ## Pull requests from forks
 
 GitHub gives `pull_request` jobs from forks a read-only token and no secrets.

@@ -19,6 +19,8 @@ All notable changes to this project are documented here. The format follows
   prepared statements and placeholders).
 - `GEMINI_BASE_URL` to route Gemini requests through a gateway; configurable retry backoff.
 - Weekly `cargo audit` workflow and a minimum-supported-Rust check in CI.
+- Pull requests too large for GitHub's diff endpoint (HTTP 406) are reviewed from
+  the files API instead of being reported as empty.
 - Unknown keys in `.altanix.yml` are reported as warnings with a "did you mean" hint
   instead of being silently ignored.
 

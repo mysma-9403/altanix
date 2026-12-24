@@ -1,6 +1,6 @@
 {
   "name": "altanix",
-  "version": "0.1.2",
+  "version": "0.3.0",
   "description": "Evidence-first code review for pull requests (deterministic analyzers + optional LLM). Thin wrapper that downloads the native binary from GitHub Releases.",
   "homepage": "https://github.com/mysma-9403/altanix",
   "repository": {

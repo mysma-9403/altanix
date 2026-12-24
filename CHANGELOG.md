@@ -4,6 +4,17 @@ All notable changes to this project are documented here. The format follows
 [Keep a Changelog](https://keepachangelog.com/en/1.1.0/) and the project uses
 [Semantic Versioning](https://semver.org/).
 
+## [0.3.0] - 2026-12-24
+
+The first open-source release that supersedes every earlier build. The version
+jumps to 0.3.0 because the private Homebrew tap had already published 0.2.x
+builds of the closed-source predecessor; 0.3.0 is newer than anything installed
+from it.
+
+### Changed
+- Homebrew formula uses `on_arm` / `on_intel` blocks and the published tap at
+  `mysma-9403/homebrew-tap` points at GitHub Releases.
+
 ## [0.1.2] - 2026-12-24
 
 ### Fixed

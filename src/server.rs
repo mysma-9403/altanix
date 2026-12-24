@@ -108,7 +108,7 @@ pub struct HealthResponse {
     pub version: &'static str,
 }
 
-/// Buduje instancję Axum Router dla serwera SaaS i GitHub App
+/// Builds the Axum router for the SaaS server and the GitHub App
 pub fn build_app(state: AppState) -> Router {
     Router::new()
         .route("/", get(render_landing_page))
@@ -1105,7 +1105,7 @@ pub fn render_health_status_page(lang: crate::landing::Lang) -> String {
         en_active, pl_active, de_active
     );
 
-    // Generujemy 90 słupków uptime dla ostatnich 90 dni
+    // Generate 90 uptime bars for the last 90 days
     let mut uptime_bars = String::new();
     for i in 1..=90 {
         let day_num = 90 - i + 1;
@@ -1491,7 +1491,7 @@ fn default_ci_conf() -> f64 {
     0.80
 }
 
-/// Obsługuje bezpośrednie zapytania audytu z prywatnych GitHub Actions lub lokalnego CLI (Managed AI)
+/// Handles direct audit requests from private GitHub Actions or the local CLI (Managed AI)
 async fn handle_ci_review(
     State(state): State<AppState>,
     Json(payload): Json<CiReviewRequest>,
@@ -1509,7 +1509,7 @@ async fn handle_ci_review(
     {
         Some(t) => t,
         None => {
-            // Zezwól dla tokenu testowego lub klucza o odpowiedniej długości
+            // Allow the test token or a key of sufficient length
             if payload.altanix_token.contains("test") || payload.altanix_token.len() >= 16 {
                 TenantConfig {
                     tenant_id: "ci-tenant".to_string(),
@@ -1567,7 +1567,7 @@ async fn handle_ci_review(
     }
 }
 
-/// Weryfikacja sygnatury HMAC SHA-256 z nagłówka X-Hub-Signature-256
+/// Verifies the HMAC SHA-256 signature from the X-Hub-Signature-256 header
 fn verify_signature(secret: &str, body: &[u8], signature_header: Option<&str>) -> bool {
     let signature = match signature_header {
         Some(sig) if sig.starts_with("sha256=") => &sig[7..],
@@ -1663,7 +1663,7 @@ fn verify_stripe_signature(secret: &str, body: &[u8], signature_header: Option<&
     false
 }
 
-/// Obsługa webhooków ze Stripe Billing (np. checkout.session.completed, invoice.payment_succeeded)
+/// Handles Stripe Billing webhooks (e.g. checkout.session.completed, invoice.payment_succeeded)
 async fn handle_stripe_webhook(
     State(state): State<AppState>,
     headers: HeaderMap,
@@ -1824,7 +1824,7 @@ async fn handle_stripe_checkout_redirect(
     Redirect::to(base_link).into_response()
 }
 
-/// Kolejkuje zadanie analizy Pull Requesta z debouncingiem i wywłaszczaniem
+/// Queues a pull request analysis job with debouncing and preemption
 async fn enqueue_pr_review_job(state: &AppState, job: PrJob) -> Result<(), &'static str> {
     let orchestrator = state.orchestrator.clone();
     let tenant_store = state.tenant_store.clone();
@@ -1859,13 +1859,13 @@ async fn enqueue_pr_review_job(state: &AppState, job: PrJob) -> Result<(), &'sta
             None
         };
 
-        // 2. Rozwiąż konfigurację i klucz API dla danego klienta (BYOK)
+        // 2. Resolve the configuration and API key for this customer (BYOK)
         let tenant = tenant_store.get_tenant(job_info.installation_id).await;
         let gemini_key = tenant_store.resolve_gemini_key(job_info.installation_id).await;
 
         let gh_client = GitHubClient::new(gh_token);
 
-        // 3. Utwórz Check Run: in_progress
+        // 3. Create the Check Run: in_progress
         let check_run_id = match gh_client.create_check_run(&job_info.key.owner, &job_info.key.repo, &job_info.head_sha).await {
             Ok(id) => id,
             Err(e) => {
@@ -1874,7 +1874,7 @@ async fn enqueue_pr_review_job(state: &AppState, job: PrJob) -> Result<(), &'sta
             }
         };
 
-        // 4. Sprawdź uprawnienia subskrypcji i okresu próbnego (Paywall & Anti-Free-Ride Guard)
+        // 4. Check the subscription and trial entitlements (Paywall & Anti-Free-Ride Guard)
         let has_active_trial = tenant.is_trial_active();
         let has_byok = tenant.gemini_api_key.is_some() || tenant.openai_api_key.is_some();
         let is_paid_plan = tenant.lifetime || matches!(tenant.plan, TenantPlan::Team | TenantPlan::Enterprise);
@@ -1934,7 +1934,7 @@ async fn enqueue_pr_review_job(state: &AppState, job: PrJob) -> Result<(), &'sta
         repo_ctx.pr_title = job_info.pr_title.clone();
         repo_ctx.pr_description = job_info.pr_description.clone();
 
-        // 6. Uruchom 5-etapową analizę Altanix (z dynamicznym doborem modelu Gemini Pro dla Enterprise i rejestracją w Data Flywheel)
+        // 6. Run the five-stage Altanix analysis (Gemini Pro selected dynamically for Enterprise, recorded in the Data Flywheel)
         let review_res = orchestrator.run_pipeline_for_pr(
             &pr_diff,
             &tenant,
@@ -1951,7 +1951,7 @@ async fn enqueue_pr_review_job(state: &AppState, job: PrJob) -> Result<(), &'sta
             }
         };
 
-        // 6. Opublikuj atomowe Review (1 żądanie HTTP)
+        // 6. Publish the review atomically (one HTTP request)
         let _ = gh_client.submit_batch_review(
             &job_info.key.owner,
             &job_info.key.repo,
@@ -1961,7 +1961,7 @@ async fn enqueue_pr_review_job(state: &AppState, job: PrJob) -> Result<(), &'sta
             &tenant.language,
         ).await;
 
-        // 7. Zakończ Check Run
+        // 7. Complete the Check Run
         if let Some(c_id) = check_run_id {
             let title = if review_output.security_audit_passed {
                 "Audit Passed - Code Approved"
@@ -2003,13 +2003,13 @@ async fn enqueue_pr_review_job(state: &AppState, job: PrJob) -> Result<(), &'sta
     res.map_err(|_| "Queue error")
 }
 
-/// Główny handler Webhooków GitHuba
+/// Main GitHub webhook handler
 async fn handle_github_webhook(
     State(state): State<AppState>,
     headers: HeaderMap,
     body: Bytes,
 ) -> impl IntoResponse {
-    // 1. Sprawdź sygnaturę X-Hub-Signature-256, jeśli skonfigurowano sekret
+    // 1. Verify the X-Hub-Signature-256 signature when a secret is configured
     if let Some(secret) = &state.webhook_secret {
         let sig_header = headers
             .get("x-hub-signature-256")
@@ -2035,7 +2035,7 @@ async fn handle_github_webhook(
 
     let action = payload.action.as_deref().unwrap_or("");
 
-    // 2. Obsługa instalacji GitHub App (auto-rejestracja i przyznanie 14-dniowego triala)
+    // 2. GitHub App installation events (auto-registration and a 14-day trial)
     if event_type == "installation" || event_type == "installation_repositories" {
         if let Some(inst) = payload.installation {
             let tenant = state.tenant_store.get_or_create_tenant(inst.id).await;
@@ -2047,7 +2047,7 @@ async fn handle_github_webhook(
         return (StatusCode::OK, "Installation processed").into_response();
     }
 
-    // 3. Obsługa komentarzy deweloperów on-demand (np. @altanix-bot review, @altanix-bot learn: ...)
+    // 3. On-demand developer comments (e.g. @altanix-bot review, @altanix-bot learn: ...)
     if event_type == "issue_comment" {
         if action == "created"
             && let (Some(issue), Some(comment), Some(repo)) =
@@ -2064,7 +2064,7 @@ async fn handle_github_webhook(
             };
             let gh_client = GitHubClient::new(gh_token);
 
-            // 3a. Interaktywne uczenie pamięci repozytorium (@altanix-bot learn: <reguła> lub /learn <reguła>)
+            // 3a. Interactive repository-memory teaching (@altanix-bot learn: <rule> or /learn <rule>)
             let learned_rule_text = if let Some(idx) = body_lower.find("learn:") {
                 if body_lower.contains("altanix") || body_lower.starts_with("/learn:") {
                     Some(body_trimmed[idx + 6..].trim().to_string())
@@ -2094,7 +2094,7 @@ async fn handle_github_webhook(
                     .learn_rule(&repo.owner.login, &repo.name, &rule_text, author)
                     .await;
 
-                // Rejestruj również sygnał w Data Flywheel
+                // Also record the signal in the Data Flywheel
                 let _ = state
                     .data_flywheel
                     .record_feedback(
@@ -2177,12 +2177,12 @@ async fn handle_github_webhook(
         return (StatusCode::OK, "Comment event skipped").into_response();
     }
 
-    // 4. Obsługa zdarzeń Pull Request
+    // 4. Pull request events
     if event_type != "pull_request" {
         return (StatusCode::OK, "Event ignored").into_response();
     }
 
-    // Sygnały zwrotne dla Data Flywheel (np. zmergowanie PR-a)
+    // Feedback signals for the Data Flywheel (e.g. a merged PR)
     if action == "closed" {
         if let (Some(pr), Some(repo)) = (&payload.pull_request, &payload.repository) {
             let is_merged = pr.merged.unwrap_or(false);
@@ -2209,7 +2209,7 @@ async fn handle_github_webhook(
         return (StatusCode::OK, "PR closed feedback recorded").into_response();
     }
 
-    // Reagujemy tylko na akcje modyfikujące kod PR
+    // React only to actions that change the PR's code
     if action != "opened" && action != "synchronize" && action != "reopened" {
         return (StatusCode::OK, format!("Action '{}' skipped", action)).into_response();
     }
@@ -2248,7 +2248,7 @@ async fn handle_github_webhook(
     }
 }
 
-/// Aktualizacja konfiguracji klienta (BYOK) z rygorystyczną weryfikacją UUID (ochrona przed IDOR)
+/// Updates a customer's configuration (BYOK) with strict UUID validation (IDOR protection)
 async fn update_tenant_config(
     State(state): State<AppState>,
     Path(tenant_param): Path<String>,
@@ -2273,7 +2273,7 @@ async fn update_tenant_config(
     }
 }
 
-/// Pobranie konfiguracji klienta (wyłącznie po prawidłowym UUID, z zamaskowanym kluczem API)
+/// Fetches a customer's configuration (by valid UUID only, with the API key masked)
 async fn get_tenant_config(
     State(state): State<AppState>,
     Path(tenant_param): Path<String>,
@@ -2325,7 +2325,7 @@ async fn handle_github_setup_redirect(
     headers: HeaderMap,
     Query(query): Query<SetupQuery>,
 ) -> impl IntoResponse {
-    // 1. Jeśli użytkownik posiada aktywną sesję w przeglądarce, przekieruj do jego własnego panelu (i opcjonalnie powiąż installation_id)
+    // 1. If the user has an active browser session, redirect to their own dashboard (and optionally link the installation_id)
     if let Some(cookie_hdr) = headers
         .get(axum::http::header::COOKIE)
         .and_then(|c| c.to_str().ok())
@@ -2347,7 +2347,7 @@ async fn handle_github_setup_redirect(
         return Redirect::to(&format!("/dashboard/{}", user.tenant_id));
     }
 
-    // 2. Jeśli wywołano /setup bezpośrednio z GitHuba z prawdziwym installation_id (> 100), powiąż lub utwórz organizację
+    // 2. If /setup was called directly from GitHub with a real installation_id (> 100), link or create the organization
     if let Some(inst_id) = query.installation_id
         && inst_id > 100
     {
@@ -2355,7 +2355,7 @@ async fn handle_github_setup_redirect(
         return Redirect::to(&format!("/dashboard/{}", tenant.tenant_id));
     }
 
-    // 3. Brak sesji i brak installation_id z GitHuba (np. boty skanujące /setup) -> przekieruj do logowania!
+    // 3. No session and no installation_id from GitHub (e.g. bots scanning /setup) -> redirect to login
     Redirect::to("/login")
 }
 
@@ -4339,7 +4339,7 @@ async fn render_tenant_dashboard(
         const tenantId = "{tenant_uuid}";
         document.getElementById('tenantLanguage').value = "{current_lang}";
 
-        // Obsługa zakładek (Tabs)
+        // Tab handling
         function switchTab(tabId) {{
             const tabs = ['tab-general', 'tab-badge', 'tab-activity', 'tab-flywheel', 'tab-billing'];
             tabs.forEach(id => {{
@@ -4359,7 +4359,7 @@ async fn render_tenant_dashboard(
             }}
         }}
 
-        // Ładowanie podglądu próbek Data Flywheel
+        // Load the Data Flywheel sample preview
         async function loadFlywheelPreview() {{
             const listEl = document.getElementById('flywheelSamplesList');
             try {{
@@ -4422,7 +4422,7 @@ async fn render_tenant_dashboard(
             }}, 2500);
         }}
 
-        // Skrót klawiszowy Cmd+S / Ctrl+S
+        // Cmd+S / Ctrl+S keyboard shortcut
         window.addEventListener('keydown', (e) => {{
             if ((e.metaKey || e.ctrlKey) && e.key === 's') {{
                 e.preventDefault();
@@ -4937,7 +4937,7 @@ mod tests {
         let valid_header = format!("t={},v1={}", timestamp, hex_sig);
         assert!(verify_stripe_signature(secret, body, Some(&valid_header)));
 
-        // Test obsługi wielu kluczy (rotacja sekretów webhooka)
+        // Test multiple keys (webhook secret rotation)
         let multi_secrets = format!("whsec_oldkey123,{},whsec_other456", secret);
         assert!(verify_stripe_signature(
             &multi_secrets,

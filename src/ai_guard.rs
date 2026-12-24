@@ -43,8 +43,50 @@ static NPM_DEP_REGEX: LazyLock<Regex> =
     LazyLock::new(|| Regex::new(r#"^\s*"(@?[a-zA-Z0-9_./-]{2,})"\s*:\s*"[\^~0-9x*]"#).unwrap());
 static PYPI_DEP_REGEX: LazyLock<Regex> =
     LazyLock::new(|| Regex::new(r#"^\s*([a-zA-Z0-9_-]{2,})\s*(?:==|>=|<=|~=|!=|>|<|$)"#).unwrap());
-static SECRET_AWS_REGEX: LazyLock<Regex> =
-    LazyLock::new(|| Regex::new(r"AKIA[0-9A-Z]{16}").unwrap());
+
+/// Credential formats with a recognisable prefix or structure. Only `live`
+/// Stripe keys count: test keys are routinely committed on purpose.
+static SECRET_PATTERNS: LazyLock<Vec<(&'static str, Regex)>> = LazyLock::new(|| {
+    vec![
+        ("GitHub token", r"\b(?:ghp|gho|ghu|ghs|ghr)_[A-Za-z0-9]{36,}\b|\bgithub_pat_[A-Za-z0-9_]{60,}\b"),
+        ("Anthropic key", r"\bsk-ant-[A-Za-z0-9_-]{32,}\b"),
+        ("OpenAI key", r"\bsk-(?:proj-)?[A-Za-z0-9_-]{32,}\b"),
+        ("AWS access key", r"\b(?:AKIA|ASIA)[0-9A-Z]{16}\b"),
+        ("Slack token", r"\bxox[baprs]-[A-Za-z0-9-]{10,}\b"),
+        ("Slack webhook", r"hooks\.slack\.com/services/T[A-Za-z0-9]+/B[A-Za-z0-9]+/[A-Za-z0-9]{20,}"),
+        ("Stripe live key", r"\b(?:sk|rk)_live_[A-Za-z0-9]{16,}\b|\bwhsec_[A-Za-z0-9]{24,}\b"),
+        ("Google API key", r"\bAIza[0-9A-Za-z_-]{35}\b"),
+        ("GitLab token", r"\bglpat-[A-Za-z0-9_-]{20,}\b"),
+        ("npm token", r"\bnpm_[A-Za-z0-9]{36,}\b"),
+        ("SendGrid key", r"\bSG\.[A-Za-z0-9_-]{16,}\.[A-Za-z0-9_-]{16,}\b"),
+        ("private key", r"-----BEGIN (?:RSA |EC |DSA |OPENSSH |PGP |ENCRYPTED )?PRIVATE KEY(?: BLOCK)?-----"),
+        ("JSON Web Token", r"\beyJ[A-Za-z0-9_-]{10,}\.eyJ[A-Za-z0-9_-]{10,}\.[A-Za-z0-9_-]{10,}\b"),
+        ("password or secret literal", r#"(?i)\b(?:password|passwd|secret|api[_-]?key|access[_-]?token|auth[_-]?token|client[_-]?secret)\b\s*[:=]\s*["'][^"'\s]{12,}["']"#),
+    ]
+    .into_iter()
+    .map(|(name, re)| (name, Regex::new(re).unwrap()))
+    .collect()
+});
+
+/// Lines that only look like credentials: placeholders, environment lookups
+/// and the pattern definitions of secret scanners themselves.
+static SECRET_PLACEHOLDER_REGEX: LazyLock<Regex> = LazyLock::new(|| {
+    Regex::new(
+        r"(?i)xxx|example|placeholder|your[_-]?(?:key|token|secret|password)|<[^<>]+>|changeme|change-me|dummy|redacted|\$\{|\{\{|process\.env|os\.environ|getenv|secrets\.|Regex::new|re\.compile|new RegExp|LazyLock",
+    )
+    .unwrap()
+});
+
+/// The kind of credential an added line appears to contain, if any.
+pub fn detect_secret(text: &str) -> Option<&'static str> {
+    if SECRET_PLACEHOLDER_REGEX.is_match(text) {
+        return None;
+    }
+    SECRET_PATTERNS
+        .iter()
+        .find(|(_, re)| re.is_match(text))
+        .map(|(name, _)| *name)
+}
 static VACUOUS_TEST_REGEX: LazyLock<Regex> = LazyLock::new(|| {
     Regex::new(r"(assert!\(\s*true\s*\)|assert_eq!\(\s*1\s*,\s*1\s*\)|expect\(\s*true\s*\)\.toBe\(\s*true\s*\)|expect\(\s*1\s*\)\.toBe\(\s*1\s*\)|\bassert\s+True\b|assertEqual\(\s*1\s*,\s*1\s*\))").unwrap()
 });
@@ -289,18 +331,16 @@ impl AiCodeGuard {
                     let text = &line.content;
                     let line_no = line.new_lineno.unwrap_or(1);
 
-                    if text.contains("ghp_")
-                        || text.contains("sk-proj-")
-                        || text.contains("BEGIN RSA PRIVATE KEY")
-                        || SECRET_AWS_REGEX.is_match(text)
-                    {
+                    if let Some(kind) = detect_secret(text) {
                         findings.push(AiGuardFinding {
                             file_path: file.new_path.clone(),
                             line: line_no,
                             kind: AiGuardKind::HardcodedSecret,
                             severity: "CRITICAL".to_string(),
                             title: "Hardcoded Credential / API Key Detected in Diff".to_string(),
-                            details: "Added line matches a high-entropy credential prefix (GitHub PAT, OpenAI key, AWS AKIA, or RSA private key).".to_string(),
+                            details: format!(
+                                "The added line contains what looks like a {kind}. Even a short-lived or revoked credential in version history is harvested by scanners within minutes."
+                            ),
                             remediation: "Revoke the credential immediately and inject secrets via environment variables or a secret manager.".to_string(),
                             package_name: None,
                         });
@@ -514,5 +554,78 @@ diff --git a/src/lib.rs b/src/lib.rs
         assert_eq!(report.slopsquatting_alerts, 0);
         assert!(report.findings.is_empty());
         assert_eq!(report.risk_score, 0);
+    }
+
+    #[test]
+    fn secret_detection_covers_common_formats_and_ignores_placeholders() {
+        // Fake values are assembled at runtime so no real-looking key is stored in the repository.
+        let cases = [
+            (
+                format!("token = \"{}{}\"", "ghp_", "a".repeat(36)),
+                "GitHub token",
+            ),
+            (
+                format!("OPENAI_KEY={}{}", "sk-proj-", "b".repeat(40)),
+                "OpenAI key",
+            ),
+            (
+                format!("key: {}{}", "sk-ant-", "c".repeat(40)),
+                "Anthropic key",
+            ),
+            (
+                format!("aws = \"{}{}\"", "AKIA", "ABCDEFGHIJKLMNOP"),
+                "AWS access key",
+            ),
+            (
+                format!("slack = \"{}{}\"", "xoxb-", "1234567890-abcdefghij"),
+                "Slack token",
+            ),
+            (
+                format!("stripe = \"{}{}\"", "sk_live_", "d".repeat(24)),
+                "Stripe live key",
+            ),
+            (
+                format!("google = \"{}{}\"", "AIza", "e".repeat(35)),
+                "Google API key",
+            ),
+            (
+                format!("gl = \"{}{}\"", "glpat-", "f".repeat(20)),
+                "GitLab token",
+            ),
+            (
+                format!("-----BEGIN {}PRIVATE KEY-----", "EC "),
+                "private key",
+            ),
+            (
+                format!(
+                    "jwt = \"eyJ{}.eyJ{}.{}\"",
+                    "g".repeat(20),
+                    "h".repeat(20),
+                    "i".repeat(20)
+                ),
+                "JSON Web Token",
+            ),
+            (
+                format!("password = \"{}\"", "Tr0ub4dor&3-horse-staple"),
+                "password or secret literal",
+            ),
+        ];
+        for (line, expected) in &cases {
+            assert_eq!(detect_secret(line), Some(*expected), "{line}");
+        }
+
+        let clean = [
+            "password = os.environ[\"DB_PASSWORD\"]".to_string(),
+            "token = process.env.GITHUB_TOKEN".to_string(),
+            "api_key = \"<your-api-key-here>\"".to_string(),
+            "secret: ${{ secrets.STRIPE_KEY }}".to_string(),
+            format!("stripe_test = \"{}{}\"", "sk_test_", "x".repeat(24)),
+            "static RE: LazyLock<Regex> = LazyLock::new(|| Regex::new(r\"ghp_[A-Za-z0-9]{36}\").unwrap());".to_string(),
+            "let short = \"ghp_abc\";".to_string(),
+            "password = \"\"".to_string(),
+        ];
+        for line in &clean {
+            assert_eq!(detect_secret(line), None, "{line}");
+        }
     }
 }

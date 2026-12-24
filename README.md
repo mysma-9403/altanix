@@ -139,7 +139,7 @@ runs with the deterministic analyzers and lands in the job summary. See
 | Engine | Source tag | Examples |
 | --- | --- | --- |
 | Taint analysis | `static` | HTTP, CLI, environment or file input reaching SQL, shell, filesystem or eval sinks without a sanitizer; parameterised queries and `Command::arg` are not reported |
-| Concurrency radar | `static` | synchronous guard held across `.await`, async lock held across I/O, re-locking a held lock, AB-BA lock order inversion (Rust, Go) |
+| Concurrency radar | `static` | synchronous guard held across `.await`, async lock held across I/O, re-locking a held non-reentrant lock, AB-BA lock order inversion (Rust, Go, Java/Kotlin, C#, Python, C++) |
 | AI-code guard | `static` | typosquatted or non-existent packages, `assert!(true)` tests, swallowed exceptions, `todo!()` stubs, hard-coded credentials |
 | Dependency advisories | `static` | packages added or bumped in `Cargo.lock` / `package-lock.json` checked live against OSV.dev |
 | Architecture contracts | `contract` | domain code importing infrastructure, evidence hash and an optionally verified fix |

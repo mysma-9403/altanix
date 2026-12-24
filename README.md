@@ -53,8 +53,8 @@ Other design choices:
 ### Install
 
 ```bash
-# Homebrew (macOS, Linux)
-brew install mysma-9403/tap/altanix
+# Homebrew (macOS, Linux); recent Homebrew versions ask you to trust third-party taps once
+brew tap mysma-9403/tap && brew trust --tap mysma-9403/tap && brew install altanix
 
 # macOS / Linux installer script
 curl -fsSL https://raw.githubusercontent.com/mysma-9403/altanix/main/install.sh | bash

@@ -25,8 +25,8 @@ Pełna dokumentacja po angielsku: [README.md](README.md).
 ## Szybki start
 
 ```bash
-# Instalacja: Homebrew (macOS / Linux)
-brew install mysma-9403/tap/altanix
+# Instalacja: Homebrew (macOS / Linux); nowsze wersje Homebrew wymagają jednorazowego zaufania tapowi
+brew tap mysma-9403/tap && brew trust --tap mysma-9403/tap && brew install altanix
 # albo skrypt instalacyjny
 curl -fsSL https://raw.githubusercontent.com/mysma-9403/altanix/main/install.sh | bash
 # lub ze źródeł

@@ -149,6 +149,11 @@ runs:
         PR_NUMBER: ${{ github.event.pull_request.number }}
       run: |
         set -uo pipefail
+        # Inputs left empty must not reach the CLI as empty environment variables.
+        for v in GEMINI_API_KEY LLM_BASE_URL LLM_API_KEY ALTANIX_MODEL ALTANIX_LLM_PROVIDER ALTANIX_LANGUAGE \
+                 ALTANIX_MIN_CONFIDENCE ALTANIX_FAIL_ON ALTANIX_REQUEST_CHANGES_ON EXTRA_ARGS; do
+          if [ -z "${!v:-}" ]; then unset "$v"; fi
+        done
         args=(scan
           --output "${REPORT_DIR}/review_result.json"
           --html-output "${REPORT_DIR}/review_report.html"

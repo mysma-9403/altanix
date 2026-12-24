@@ -567,8 +567,33 @@ fn open_in_browser(path: &Path) {
         .spawn();
 }
 
+fn trimmed(value: Option<String>) -> Option<String> {
+    value
+        .map(|s| s.trim().to_string())
+        .filter(|s| !s.is_empty())
+}
+
+/// Empty strings from the environment or CI inputs mean "not given".
+fn normalize_request(mut req: ScanRequest) -> ScanRequest {
+    req.repo = trimmed(req.repo);
+    req.github_token = trimmed(req.github_token);
+    req.language = trimmed(req.language);
+    req.fail_on = trimmed(req.fail_on);
+    req.request_changes_on = trimmed(req.request_changes_on);
+    req.llm_provider = trimmed(req.llm_provider);
+    req.gemini_api_key = trimmed(req.gemini_api_key);
+    req.model = trimmed(req.model);
+    req.llm_base_url = trimmed(req.llm_base_url);
+    req.llm_api_key = trimmed(req.llm_api_key);
+    req.base = trimmed(req.base);
+    req.title = trimmed(req.title);
+    req.prompts_dir = req.prompts_dir.filter(|p| !p.as_os_str().is_empty());
+    req
+}
+
 /// Runs a complete scan.
 pub async fn run_scan(req: ScanRequest) -> Result<ScanOutcome> {
+    let req = normalize_request(req);
     let loaded = config::load_from_dir(&req.cwd)?;
     let config_path = loaded.as_ref().map(|l| l.path.clone());
     let file_config = loaded.map(|l| l.config).unwrap_or_default();
@@ -677,7 +702,8 @@ pub async fn run_scan(req: ScanRequest) -> Result<ScanOutcome> {
         opts.max_diff_chars = resolved.max_diff_chars;
         opts.max_comments = resolved.max_comments;
 
-        orchestrator.run(&raw_diff, &opts).await?
+        // Boxed: the pipeline future is large and must not live on a small stack.
+        Box::pin(orchestrator.run(&raw_diff, &opts)).await?
     };
 
     // Reports.

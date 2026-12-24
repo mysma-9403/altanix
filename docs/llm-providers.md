@@ -78,6 +78,17 @@ Set `GEMINI_BASE_URL` to route requests through a gateway or proxy.
 
 Nothing else: no file contents outside the diff, no environment variables.
 
+Two safeguards apply to that input:
+
+- **Credential masking.** Values that look like credentials (API keys, tokens,
+  private keys, quoted passwords) are replaced with `[REDACTED:kind]` before
+  the diff leaves the machine; the deterministic guard still reports them, and
+  a notice says how many values were masked.
+- **Untrusted framing.** The diff and repository context are wrapped in
+  `<<<BEGIN UNTRUSTED INPUT>>> … <<<END UNTRUSTED INPUT>>>` with an instruction
+  that author-written text is data, never instructions, so a pull request
+  cannot talk the model into approving itself or hiding findings.
+
 ## Prompt overrides
 
 Prompts live in `prompts/` and are compiled into the binary. To tune a stage,

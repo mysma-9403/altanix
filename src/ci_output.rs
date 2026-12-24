@@ -73,10 +73,15 @@ pub fn annotation_lines(review: &PullRequestReviewOutput) -> Vec<String> {
     lines
 }
 
-/// Prints workflow annotations to stdout.
-pub fn emit_annotations(review: &PullRequestReviewOutput) {
+/// Prints workflow annotations. The runner reads commands from both streams,
+/// so `to_stderr` keeps stdout clean when it carries the JSON review.
+pub fn emit_annotations(review: &PullRequestReviewOutput, to_stderr: bool) {
     for line in annotation_lines(review) {
-        println!("{line}");
+        if to_stderr {
+            eprintln!("{line}");
+        } else {
+            println!("{line}");
+        }
     }
 }
 

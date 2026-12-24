@@ -20,7 +20,6 @@ linux_arm="$(sha altanix-linux-arm64.tar.gz)"
 windows_amd="$(sha altanix-windows-amd64.zip)"
 
 sed -i.bak \
-  -e "s|version \".*\"|version \"${plain}\"|" \
   -e "s|releases/download/v[^/]*/|releases/download/${version}/|g" \
   -e "s|DARWIN_ARM64_SHA256|${darwin_arm}|; s|DARWIN_AMD64_SHA256|${darwin_amd}|; s|LINUX_AMD64_SHA256|${linux_amd}|; s|LINUX_ARM64_SHA256|${linux_arm}|" \
   packaging/homebrew/altanix.rb

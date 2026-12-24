@@ -547,7 +547,7 @@ impl GitHubClient {
                 line: comment.end_line,
                 start_line,
                 side: "RIGHT".to_string(),
-                body,
+                body: cap_body(body, MAX_BODY_CHARS),
             });
         }
         report.inline_comments = comments.len();
@@ -575,7 +575,7 @@ impl GitHubClient {
         report.event = event.to_string();
 
         let payload = GitHubReviewRequest {
-            body,
+            body: cap_body(body, MAX_BODY_CHARS),
             event: event.to_string(),
             comments,
         };
@@ -620,8 +620,11 @@ impl GitHubClient {
                 if old_body.contains("<details>") && old_body.contains("📜") {
                     continue;
                 }
-                let collapsed = format!(
-                    "<details>\n<summary><b>{archive_label}</b></summary>\n\n{old_body}\n</details>"
+                let collapsed = cap_body(
+                    format!(
+                        "<details>\n<summary><b>{archive_label}</b></summary>\n\n{old_body}\n</details>"
+                    ),
+                    MAX_BODY_CHARS,
                 );
                 let _ = self
                     .client
@@ -706,6 +709,7 @@ impl GitHubClient {
                 ));
             }
         }
+        let folded_body = cap_body(folded_body, MAX_BODY_CHARS);
         let fallback_payload = GitHubReviewRequest {
             body: folded_body.clone(),
             event: payload.event.clone(),
@@ -861,6 +865,21 @@ impl GitHubClient {
 }
 
 /// Stable short signature of a comment body used for duplicate detection.
+/// GitHub rejects review and comment bodies above 65,536 characters. Bodies are
+/// capped below that with a pointer to the full report.
+const MAX_BODY_CHARS: usize = 60_000;
+
+fn cap_body(body: String, limit: usize) -> String {
+    if body.chars().count() <= limit {
+        return body;
+    }
+    let trailer = "\n\n…\n\n_(truncated: the complete review is in the JSON and SARIF reports)_";
+    let keep = limit.saturating_sub(trailer.chars().count());
+    let mut cut: String = body.chars().take(keep).collect();
+    cut.push_str(trailer);
+    cut
+}
+
 fn signature(body: &str) -> String {
     body.replace(INLINE_MARKER, "")
         .lines()
@@ -1186,6 +1205,16 @@ mod tests {
             "### Title"
         );
         assert_eq!(signature("<sub>only footer</sub>"), "");
+    }
+
+    #[test]
+    fn bodies_are_capped_below_the_github_limit() {
+        assert_eq!(cap_body("short".to_string(), 100), "short");
+        let long = "é".repeat(70_000);
+        let capped = cap_body(long, MAX_BODY_CHARS);
+        assert!(capped.chars().count() <= MAX_BODY_CHARS);
+        assert!(capped.ends_with("JSON and SARIF reports)_"));
+        assert!(capped.starts_with("ééé"));
     }
 
     #[tokio::test]

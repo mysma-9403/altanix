@@ -32,6 +32,8 @@ All notable changes to this project are documented here. The format follows
   of the same category when the two carry different CWE ids.
 - Credential-looking values are masked before the diff is sent to a model, and the
   model input is explicitly framed as untrusted author content (prompt-injection guard).
+- Review summaries and inline comment bodies are capped below GitHub's 65,536-character
+  limit with a pointer to the full report instead of being rejected.
 - Pull requests too large for GitHub's diff endpoint (HTTP 406) are reviewed from
   the files API instead of being reported as empty.
 - Unknown keys in `.altanix.yml` are reported as warnings with a "did you mean" hint

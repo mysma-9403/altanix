@@ -4,7 +4,19 @@ All notable changes to this project are documented here. The format follows
 [Keep a Changelog](https://keepachangelog.com/en/1.1.0/) and the project uses
 [Semantic Versioning](https://semver.org/).
 
-## [Unreleased]
+## [0.1.1] - 2026-12-24
+
+### Fixed
+- Empty action inputs (for example the default `min_confidence`) were exported as
+  empty environment variables and made the CLI fail to parse them; empty values
+  are now treated as unset on both sides.
+- Debug builds could overflow the 1 MiB main-thread stack on Windows; the CLI now
+  runs its pipeline on a dedicated large-stack thread and boxes the largest futures.
+- `--json` output stayed pure JSON inside GitHub Actions (annotations go to stderr).
+- Release workflow YAML was invalid; workflow files are now linted in CI.
+- Dependabot ignores major version bumps that need code changes.
+
+## [0.1.0] - 2026-12-24
 
 First open-source release (MIT). Compared with the internal SaaS prototype:
 

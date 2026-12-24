@@ -2,7 +2,7 @@
 # Template: run scripts/update-packaging.sh vX.Y.Z to fill in version and checksums.
 pkgname=altanix-bin
 _pkgname=altanix
-pkgver=0.1.0
+pkgver=0.1.1
 pkgrel=1
 pkgdesc="Evidence-first code review for pull requests (deterministic analyzers + optional LLM)"
 arch=('x86_64' 'aarch64')

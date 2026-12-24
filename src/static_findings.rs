@@ -199,8 +199,15 @@ pub fn dedup_against(
         .into_iter()
         .filter(|c| {
             !existing.iter().any(|e| {
+                // Two weaknesses with different CWE ids on the same line are both worth
+                // reporting (a hardcoded credential next to an injection, for example).
+                let same_weakness = match (&e.cwe_id, &c.cwe_id) {
+                    (Some(a), Some(b)) => a.eq_ignore_ascii_case(b),
+                    _ => true,
+                };
                 e.file_path == c.file_path
                     && e.category == c.category
+                    && same_weakness
                     && e.end_line.abs_diff(c.end_line) <= 2
             })
         })
@@ -245,6 +252,16 @@ mod tests {
         assert!(dedup_against(&[existing], statics.clone()).is_empty());
         let mut other = statics[0].clone();
         other.category = CommentCategory::Bug;
-        assert_eq!(dedup_against(&[other], statics).len(), 1);
+        assert_eq!(dedup_against(&[other], statics.clone()).len(), 1);
+        // Same category and line, but a different weakness: both are reported.
+        let mut different_cwe = statics[0].clone();
+        different_cwe.source = FindingSource::Llm;
+        different_cwe.cwe_id = Some("CWE-798".to_string());
+        assert_eq!(dedup_against(&[different_cwe], statics.clone()).len(), 1);
+        // A model finding without a CWE on the same line still counts as the same issue.
+        let mut no_cwe = statics[0].clone();
+        no_cwe.source = FindingSource::Llm;
+        no_cwe.cwe_id = None;
+        assert!(dedup_against(&[no_cwe], statics).is_empty());
     }
 }

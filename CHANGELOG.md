@@ -28,6 +28,10 @@ All notable changes to this project are documented here. The format follows
   prepared statements and placeholders).
 - `GEMINI_BASE_URL` to route Gemini requests through a gateway; configurable retry backoff.
 - Weekly `cargo audit` workflow and a minimum-supported-Rust check in CI.
+- A deterministic finding is no longer dropped as a duplicate of a nearby model finding
+  of the same category when the two carry different CWE ids.
+- Credential-looking values are masked before the diff is sent to a model, and the
+  model input is explicitly framed as untrusted author content (prompt-injection guard).
 - Pull requests too large for GitHub's diff endpoint (HTTP 406) are reviewed from
   the files API instead of being reported as empty.
 - Unknown keys in `.altanix.yml` are reported as warnings with a "did you mean" hint

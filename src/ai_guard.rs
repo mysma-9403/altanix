@@ -61,7 +61,7 @@ static SECRET_PATTERNS: LazyLock<Vec<(&'static str, Regex)>> = LazyLock::new(|| 
         ("SendGrid key", r"\bSG\.[A-Za-z0-9_-]{16,}\.[A-Za-z0-9_-]{16,}\b"),
         ("private key", r"-----BEGIN (?:RSA |EC |DSA |OPENSSH |PGP |ENCRYPTED )?PRIVATE KEY(?: BLOCK)?-----"),
         ("JSON Web Token", r"\beyJ[A-Za-z0-9_-]{10,}\.eyJ[A-Za-z0-9_-]{10,}\.[A-Za-z0-9_-]{10,}\b"),
-        ("password or secret literal", r#"(?i)\b(?:password|passwd|secret|api[_-]?key|access[_-]?token|auth[_-]?token|client[_-]?secret)\b\s*[:=]\s*["'][^"'\s]{12,}["']"#),
+        ("password or secret literal", r#"(?i)\b(?:password|passwd|secret|api[_-]?key|access[_-]?token|auth[_-]?token|client[_-]?secret)\b\s*[:=]\s*["']([^"'\s]{12,})["']"#),
     ]
     .into_iter()
     .map(|(name, re)| (name, Regex::new(re).unwrap()))
@@ -76,6 +76,38 @@ static SECRET_PLACEHOLDER_REGEX: LazyLock<Regex> = LazyLock::new(|| {
     )
     .unwrap()
 });
+
+/// Masks every credential-looking value in `text` (see [`detect_secret`]) so the
+/// text can be sent to a third-party model. For `password = "..."` style literals
+/// only the quoted value is masked and the key name stays visible. Returns the
+/// redacted text and the number of values masked.
+pub fn redact_secrets(text: &str) -> (String, usize) {
+    let mut out = String::with_capacity(text.len());
+    let mut count = 0;
+    for (i, line) in text.split('\n').enumerate() {
+        if i > 0 {
+            out.push('\n');
+        }
+        if detect_secret(line).is_none() {
+            out.push_str(line);
+            continue;
+        }
+        let mut redacted = line.to_string();
+        for (kind, re) in SECRET_PATTERNS.iter() {
+            // Replace from the end so earlier byte offsets stay valid.
+            let spans: Vec<(usize, usize)> = re
+                .captures_iter(&redacted)
+                .filter_map(|c| c.get(1).or_else(|| c.get(0)).map(|m| (m.start(), m.end())))
+                .collect();
+            for (start, end) in spans.into_iter().rev() {
+                redacted.replace_range(start..end, &format!("[REDACTED:{kind}]"));
+                count += 1;
+            }
+        }
+        out.push_str(&redacted);
+    }
+    (out, count)
+}
 
 /// The kind of credential an added line appears to contain, if any.
 pub fn detect_secret(text: &str) -> Option<&'static str> {
@@ -627,5 +659,27 @@ diff --git a/src/lib.rs b/src/lib.rs
         for line in &clean {
             assert_eq!(detect_secret(line), None, "{line}");
         }
+    }
+
+    #[test]
+    fn redaction_masks_values_and_keeps_the_rest_of_the_line() {
+        let token = format!("{}{}", "ghp_", "a".repeat(36));
+        let text = format!(
+            "+  12 | let token = \"{token}\";\n+  13 | password = \"{}\"\n+  14 | let ok = 1;",
+            "correct-horse-battery"
+        );
+        let (redacted, count) = redact_secrets(&text);
+        assert_eq!(count, 2, "{redacted}");
+        assert!(!redacted.contains(&token));
+        assert!(redacted.contains("let token = \"[REDACTED:GitHub token]\";"));
+        assert!(
+            redacted.contains("password = \"[REDACTED:password or secret literal]\""),
+            "{redacted}"
+        );
+        assert!(redacted.contains("+  14 | let ok = 1;"));
+        assert_eq!(redacted.lines().count(), 3);
+
+        let clean = "+ 1 | let x = 1;\n+ 2 | // nothing here";
+        assert_eq!(redact_secrets(clean), (clean.to_string(), 0));
     }
 }

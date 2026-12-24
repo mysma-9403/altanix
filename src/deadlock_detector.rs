@@ -79,6 +79,12 @@ static EXPLICIT_LOCK_REGEX: LazyLock<Regex> = LazyLock::new(|| {
         .unwrap()
 });
 
+/// Python `with lock:` blocks; the name must look like a lock so arbitrary context
+/// managers (files, sessions) are not mistaken for one. Scoped by indentation.
+static PY_WITH_LOCK_REGEX: LazyLock<Regex> = LazyLock::new(|| {
+    Regex::new(r"^\s*with\s+([A-Za-z_][A-Za-z0-9_.]*(?i:lock|mutex|mutex|sem|guard|latch)[A-Za-z0-9_.]*)\s*(?:as\s+[A-Za-z_][A-Za-z0-9_]*\s*)?:\s*$").unwrap()
+});
+
 /// C++ RAII guards: `std::lock_guard<std::mutex> g(m);`, `std::unique_lock<std::mutex> lk(m);`.
 static CPP_GUARD_REGEX: LazyLock<Regex> = LazyLock::new(|| {
     Regex::new(
@@ -205,12 +211,52 @@ impl DeadlockDetector {
                         held.retain(|g| g.depth <= depth);
                     }
 
+                    // Python `with` blocks end when a line returns to the same or a smaller indentation.
+                    if !content.is_empty() {
+                        let indent = (line.content.len() - line.content.trim_start().len()) as i32;
+                        held.retain(|g| !(g.op == "with" && indent <= g.depth));
+                    }
+
                     for caps in DROP_REGEX.captures_iter(content) {
                         let dropped = caps[1].to_string();
                         held.retain(|g| g.guard_var != dropped);
                     }
 
-                    if dialect != LockDialect::Native
+                    if dialect == LockDialect::Explicit
+                        && file.new_path.ends_with(".py")
+                        && let Some(caps) = PY_WITH_LOCK_REGEX.captures(content)
+                    {
+                        let target = caps[1].to_string();
+                        let indent = (line.content.len() - line.content.trim_start().len()) as i32;
+                        if is_added {
+                            if !target.to_ascii_lowercase().contains("rlock") {
+                                Self::check_reacquire(
+                                    &mut hazards,
+                                    file,
+                                    line_num,
+                                    &held,
+                                    &target,
+                                    "with",
+                                );
+                            }
+                            for g in &held {
+                                nested_pairs.push((
+                                    g.target.clone(),
+                                    target.clone(),
+                                    file.new_path.clone(),
+                                    line_num,
+                                ));
+                            }
+                        }
+                        held.push(HeldGuard {
+                            guard_var: target.clone(),
+                            target,
+                            op: "with".to_string(),
+                            line: line_num,
+                            depth: indent,
+                            is_async: false,
+                        });
+                    } else if dialect != LockDialect::Native
                         && let Some(caps) = BLOCK_LOCK_REGEX.captures(content)
                     {
                         let target = caps[1].to_string();
@@ -727,5 +773,53 @@ mod tests {
             ],
         );
         assert!(DeadlockDetector::analyze_diff(&files).is_empty());
+    }
+
+    #[test]
+    fn python_with_blocks_are_scoped_by_indentation() {
+        let files = diff_for(
+            "app/accounts.py",
+            &[
+                "def move_a(self):",
+                "    with self.lock_a:",
+                "        with self.lock_b:",
+                "            self.n += 1",
+                "    with self.lock_b:",
+                "        pass",
+                "",
+                "def move_b(self):",
+                "    with self.lock_b:",
+                "        with self.lock_a:",
+                "            self.n -= 1",
+                "",
+                "def reenter(self):",
+                "    with self.lock_a:",
+                "        with self.lock_a:",
+                "            pass",
+                "",
+                "def files_are_not_locks(self):",
+                "    with open(path) as f:",
+                "        with self.session:",
+                "            pass",
+            ],
+        );
+        let hazards = DeadlockDetector::analyze_diff(&files);
+        let kinds: Vec<_> = hazards
+            .iter()
+            .map(|h| (h.line_number, h.hazard_kind.clone()))
+            .collect();
+        assert!(
+            kinds.contains(&(3, ConcurrencyHazardKind::LockOrderInversion)),
+            "{kinds:?}"
+        );
+        assert!(
+            kinds.contains(&(15, ConcurrencyHazardKind::DoubleLockingSelf)),
+            "{kinds:?}"
+        );
+        assert_eq!(
+            kinds.len(),
+            2,
+            "line 5 re-takes lock_b after lock_a was released: {kinds:?}"
+        );
     }
 }

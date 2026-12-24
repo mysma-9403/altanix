@@ -15,7 +15,8 @@ All notable changes to this project are documented here. The format follows
   queries, `shell_exec`/`passthru`), Ruby (`params`, `find_by_sql`, `connection.execute`,
   `Open3`/`IO.popen`) and Kotlin (Ktor `call.request`, JDBC), with `"$var"`, `"${var}"`,
   `"{$var}"` and `"#{var}"` interpolation recognised as string composition.
-- Concurrency analysis for Java/Kotlin `synchronized` and C# `lock` blocks, explicit
+- Concurrency analysis for Java/Kotlin `synchronized` and C# `lock` blocks, Python
+  `with lock:` blocks (indentation-scoped), explicit
   `lock()/acquire()` pairs (Java `ReentrantLock`, Python `threading.Lock`, C++ `std::mutex`)
   and C++ RAII guards: lock-order inversions across languages, double acquisition of
   non-reentrant locks; reentrant monitors are not flagged.

@@ -1,0 +1,15 @@
+diff --git a/app/ledger.py b/app/ledger.py
+new file mode 100644
+--- /dev/null
++++ b/app/ledger.py
+@@ -0,0 +1,10 @@
++class Ledger:
++    def move_a(self):
++        with self.lock_a:
++            with self.lock_b:
++                self.n += 1
++
++    def move_b(self):
++        with self.lock_b:
++            with self.lock_a:
++                self.n -= 1

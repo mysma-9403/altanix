@@ -347,6 +347,9 @@ impl DataFlywheel {
         file.write_all(format!("{}\n", json_line).as_bytes())
             .await
             .context("Failed to write JSONL line to samples.jsonl")?;
+        file.flush()
+            .await
+            .context("Failed to flush samples.jsonl")?;
 
         // Update in-memory statistics
         {
@@ -404,6 +407,7 @@ impl DataFlywheel {
 
         file.write_all(format!("{}\n", json_line).as_bytes())
             .await?;
+        file.flush().await.context("Failed to flush the file")?;
 
         {
             let mut stats = self.stats.write().await;

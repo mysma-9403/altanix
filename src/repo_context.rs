@@ -5,7 +5,7 @@ use std::sync::Arc;
 use std::time::{Duration, Instant};
 use tokio::sync::RwLock;
 
-/// Reprezentuje pełny kontekst architektoniczny i domenowy repozytorium
+/// Represents the full architectural and domain context of a repository
 /// (Altanix Deep Project Intelligence™)
 #[derive(Debug, Clone, Default, Serialize, Deserialize)]
 pub struct RepoContext {
@@ -34,7 +34,7 @@ pub struct RepoContext {
 }
 
 impl RepoContext {
-    /// Formatuje kontekst architektoniczny jako sekcję wstrzykiwaną do promptów LLM
+    /// Formats the architectural context as a section injected into LLM prompts
     pub fn format_for_prompt(&self) -> String {
         let mut out = String::new();
         out.push_str("=================================================================\n");
@@ -128,7 +128,7 @@ impl RepoContext {
         out
     }
 
-    /// Analizuje drzewo ścieżek repozytorium i wypełnia wykryte systemy i18n, komponenty UI oraz wzorce architektoniczne.
+    /// Analyzes the repository path tree and fills in the detected i18n systems, UI components and architecture patterns.
     pub fn populate_conventions_from_paths(&mut self, paths: &[String]) {
         use std::collections::BTreeSet;
 
@@ -161,7 +161,7 @@ impl RepoContext {
             let file_name = norm.rsplit('/').next().unwrap_or(&norm);
             let file_low = file_name.to_ascii_lowercase();
 
-            // 1. Pliki i18n & języki
+            // 1. i18n files & locales
             let is_locale_dir = low.contains("/locales/")
                 || low.contains("/locale/")
                 || low.contains("/i18n/")
@@ -179,10 +179,10 @@ impl RepoContext {
                 has_arb = true;
                 i18n_files.insert(norm.clone());
                 let stem = file_low.trim_end_matches(".arb");
-                if let Some(loc) = stem.rsplit('_').next() {
-                    if (2..=5).contains(&loc.len()) {
-                        locales.insert(loc.to_string());
-                    }
+                if let Some(loc) = stem.rsplit('_').next()
+                    && (2..=5).contains(&loc.len())
+                {
+                    locales.insert(loc.to_string());
                 }
             } else if is_locale_dir
                 && (file_low.ends_with(".json")
@@ -204,7 +204,7 @@ impl RepoContext {
                 }
             }
 
-            // 2. Reużywalne komponenty UI
+            // 2. Reusable UI components
             let is_ui_code = file_low.ends_with(".dart")
                 || file_low.ends_with(".tsx")
                 || file_low.ends_with(".jsx")
@@ -235,7 +235,7 @@ impl RepoContext {
                 }
             }
 
-            // 3. Tokeny designu / motyw
+            // 3. Design tokens / theme
             if (file_low.contains("color")
                 || file_low.contains("theme")
                 || file_low.contains("token")
@@ -248,7 +248,7 @@ impl RepoContext {
                 tokens.insert(norm.clone());
             }
 
-            // 4. Wzorce architektoniczne
+            // 4. Architecture patterns
             if low.contains("/bloc/")
                 || file_low.ends_with("_bloc.dart")
                 || file_low.ends_with("_cubit.dart")
@@ -336,9 +336,9 @@ impl RepoContext {
         self.i18n_locales = locales.into_iter().collect();
         if self.i18n_usage_hint.is_none() && !self.i18n_files.is_empty() {
             self.i18n_usage_hint = Some(if has_arb {
-                "Flutter AppLocalizations / ARB (sprawdzaj parytet kluczy w *.arb oraz brakujące context.l10n/AppLocalizations.of)".to_string()
+                "Flutter AppLocalizations / ARB (check key parity across *.arb files and missing context.l10n/AppLocalizations.of usages)".to_string()
             } else {
-                "JSON/YAML/PHP locale files (sprawdzaj spójność kluczy między plikami językowymi oraz t()/i18n)".to_string()
+                "JSON/YAML/PHP locale files (check key consistency across locale files and t()/i18n usage)".to_string()
             });
         }
         self.reusable_components = components.into_iter().collect();
@@ -350,7 +350,7 @@ impl RepoContext {
         }
     }
 
-    /// Próbuje wykryć kontekst lokalnego repozytorium z bieżącego katalogu roboczego
+    /// Tries to detect the local repository context from the current working directory
     pub async fn detect_from_local_dir(dir: &Path) -> Self {
         let mut ctx = Self {
             owner: "local".to_string(),
@@ -362,7 +362,7 @@ impl RepoContext {
             ..Default::default()
         };
 
-        // 1. Sprawdź README.md
+        // 1. Check README.md
         let readme_candidates = ["README.md", "readme.md", "README.MD"];
         for candidate in &readme_candidates {
             let readme_path = dir.join(candidate);
@@ -373,7 +373,7 @@ impl RepoContext {
             }
         }
 
-        // 2. Sprawdź manifest (Cargo.toml, pubspec.yaml, package.json, composer.json, go.mod)
+        // 2. Check the manifest (Cargo.toml, pubspec.yaml, package.json, composer.json, go.mod)
         let cargo_path = dir.join("Cargo.toml");
         if let Ok(content) = tokio::fs::read_to_string(&cargo_path).await {
             ctx.primary_language = Some("Rust".to_string());
@@ -416,10 +416,10 @@ impl RepoContext {
             }
         } else if let Ok(content) = tokio::fs::read_to_string(dir.join("package.json")).await {
             ctx.primary_language = Some("TypeScript/JavaScript".to_string());
-            if let Ok(v) = serde_json::from_str::<serde_json::Value>(&content) {
-                if let Some(desc) = v["description"].as_str() {
-                    ctx.description = Some(desc.to_string());
-                }
+            if let Ok(v) = serde_json::from_str::<serde_json::Value>(&content)
+                && let Some(desc) = v["description"].as_str()
+            {
+                ctx.description = Some(desc.to_string());
             }
         } else if tokio::fs::try_exists(dir.join("composer.json"))
             .await
@@ -433,7 +433,7 @@ impl RepoContext {
             ctx.primary_language = Some("Go".to_string());
         }
 
-        // 3. Sprawdź i scal wytyczne inżynierskie (.altanix.yml, CLAUDE.md, AGENTS.md, .cursorrules, itd.)
+        // 3. Check and merge engineering guidelines (.altanix.yml, CLAUDE.md, AGENTS.md, .cursorrules, etc.)
         let guide_candidates = [
             ".altanix.yml",
             "CLAUDE.md",
@@ -453,7 +453,7 @@ impl RepoContext {
                 let remaining = 2500usize.saturating_sub(merged_guidelines.chars().count());
                 let snippet: String = content.chars().take(remaining.min(1200)).collect();
                 merged_guidelines.push_str(&format!(
-                    "[Plik: {}]\n{}\n\n",
+                    "[File: {}]\n{}\n\n",
                     candidate,
                     snippet.trim()
                 ));
@@ -463,7 +463,7 @@ impl RepoContext {
             ctx.custom_guidelines = Some(merged_guidelines);
         }
 
-        // 4. Przeskanuj drzewo plików projektu pod kątem i18n, komponentów UI i wzorców
+        // 4. Scan the project file tree for i18n, UI components and patterns
         let mut collected_paths = Vec::new();
         collect_local_paths(dir, dir, 0, &mut collected_paths);
         if !collected_paths.is_empty() {
@@ -511,7 +511,7 @@ fn collect_local_paths(root: &Path, dir: &Path, depth: usize, out: &mut Vec<Stri
     }
 }
 
-/// Pamięć podręczna kontekstu repozytoriów w pamięci RAM (TTL: 1 godzina)
+/// In-memory cache of repository contexts (TTL: 1 hour)
 #[derive(Clone)]
 pub struct RepoContextCache {
     entries: Arc<RwLock<HashMap<String, (RepoContext, Instant)>>>,
@@ -528,10 +528,10 @@ impl RepoContextCache {
 
     pub async fn get(&self, key: &str) -> Option<RepoContext> {
         let read = self.entries.read().await;
-        if let Some((ctx, timestamp)) = read.get(key) {
-            if timestamp.elapsed() < self.ttl {
-                return Some(ctx.clone());
-            }
+        if let Some((ctx, timestamp)) = read.get(key)
+            && timestamp.elapsed() < self.ttl
+        {
+            return Some(ctx.clone());
         }
         None
     }

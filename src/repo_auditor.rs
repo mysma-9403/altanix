@@ -218,10 +218,10 @@ impl RepoTreeWalker {
             if meta.len() > 256 * 1024 {
                 continue;
             }
-            if let Ok(content) = std::fs::read_to_string(&full_path) {
-                if !content.trim().is_empty() {
-                    entries.push(RepoFileEntry::new(rel_path, content, category));
-                }
+            if let Ok(content) = std::fs::read_to_string(&full_path)
+                && !content.trim().is_empty()
+            {
+                entries.push(RepoFileEntry::new(rel_path, content, category));
             }
         }
 
@@ -262,10 +262,10 @@ impl RepoTreeWalker {
                     continue;
                 }
                 Self::collect_dir_entries(root, &path, out);
-            } else if path.is_file() {
-                if let Some(category) = Self::classify_path(&rel_str) {
-                    out.push((rel_str, path, category));
-                }
+            } else if path.is_file()
+                && let Some(category) = Self::classify_path(&rel_str)
+            {
+                out.push((rel_str, path, category));
             }
         }
     }
@@ -347,10 +347,10 @@ impl RepoTreeWalker {
             slug
         );
         let mut req = client.get(&tree_url);
-        if let Some(token) = github_token {
-            if !token.trim().is_empty() {
-                req = req.header("Authorization", format!("Bearer {}", token.trim()));
-            }
+        if let Some(token) = github_token
+            && !token.trim().is_empty()
+        {
+            req = req.header("Authorization", format!("Bearer {}", token.trim()));
         }
 
         let resp = match req.send().await {
@@ -389,10 +389,11 @@ impl RepoTreeWalker {
                 let item_type = item.get("type").and_then(|v| v.as_str()).unwrap_or("");
                 let item_path = item.get("path").and_then(|v| v.as_str()).unwrap_or("");
                 let item_size = item.get("size").and_then(|v| v.as_u64()).unwrap_or(0);
-                if item_type == "blob" && item_size <= 128 * 1024 {
-                    if let Some(cat) = Self::classify_path(item_path) {
-                        candidates.push((item_path.to_string(), cat));
-                    }
+                if item_type == "blob"
+                    && item_size <= 128 * 1024
+                    && let Some(cat) = Self::classify_path(item_path)
+                {
+                    candidates.push((item_path.to_string(), cat));
                 }
             }
         }
@@ -407,19 +408,17 @@ impl RepoTreeWalker {
         for (path, category) in candidates.into_iter().take(limit) {
             let raw_url = format!("https://raw.githubusercontent.com/{}/HEAD/{}", slug, path);
             let mut raw_req = client.get(&raw_url);
-            if let Some(token) = github_token {
-                if !token.trim().is_empty() {
-                    raw_req = raw_req.header("Authorization", format!("Bearer {}", token.trim()));
-                }
+            if let Some(token) = github_token
+                && !token.trim().is_empty()
+            {
+                raw_req = raw_req.header("Authorization", format!("Bearer {}", token.trim()));
             }
-            if let Ok(file_resp) = raw_req.send().await {
-                if file_resp.status().is_success() {
-                    if let Ok(text) = file_resp.text().await {
-                        if !text.trim().is_empty() {
-                            files.push(RepoFileEntry::new(path, text, category));
-                        }
-                    }
-                }
+            if let Ok(file_resp) = raw_req.send().await
+                && file_resp.status().is_success()
+                && let Ok(text) = file_resp.text().await
+                && !text.trim().is_empty()
+            {
+                files.push(RepoFileEntry::new(path, text, category));
             }
         }
 
@@ -1240,10 +1239,10 @@ serde = "1.0"
             .collect();
         let file_path = format!("{}/{}.json", storage_dir.trim_end_matches('/'), sanitized);
         let snapshot = graph.to_snapshot(fingerprint);
-        if let Ok(json_str) = serde_json::to_string_pretty(&snapshot) {
-            if std::fs::write(&file_path, json_str).is_ok() {
-                return Some(file_path);
-            }
+        if let Ok(json_str) = serde_json::to_string_pretty(&snapshot)
+            && std::fs::write(&file_path, json_str).is_ok()
+        {
+            return Some(file_path);
         }
         None
     }

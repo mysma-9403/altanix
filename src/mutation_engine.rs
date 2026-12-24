@@ -51,7 +51,7 @@ static LOGICAL_OPS: LazyLock<Vec<(&'static str, &'static str)>> =
 pub struct MutationEngine;
 
 impl MutationEngine {
-    /// Generuje zestaw syntetycznych mutantów z kodu źródłowego
+    /// Generates a set of synthetic mutants from the source code
     pub fn generate_mutants(code: &str) -> Vec<CodeMutant> {
         let mut mutants = Vec::new();
         let mut id_counter = 1;
@@ -64,7 +64,7 @@ impl MutationEngine {
                 continue;
             }
 
-            // 1. Mutacje operatorów porównania
+            // 1. Comparison operator mutations
             for (from_op, to_op) in COMPARISON_OPS.iter() {
                 if line.contains(from_op) {
                     let mutated = line.replacen(from_op, to_op, 1);
@@ -75,7 +75,7 @@ impl MutationEngine {
                         mutated_line: mutated,
                         line_number: line_num,
                         description: format!(
-                            "Zamiana operatora porównania `{}` na `{}`",
+                            "Replaced comparison operator `{}` with `{}`",
                             from_op.trim(),
                             to_op.trim()
                         ),
@@ -85,7 +85,7 @@ impl MutationEngine {
                 }
             }
 
-            // 2. Mutacje operatorów arytmetycznych
+            // 2. Arithmetic operator mutations
             for (from_op, to_op) in ARITHMETIC_OPS.iter() {
                 if line.contains(from_op) {
                     let mutated = line.replacen(from_op, to_op, 1);
@@ -96,7 +96,7 @@ impl MutationEngine {
                         mutated_line: mutated,
                         line_number: line_num,
                         description: format!(
-                            "Zamiana operatora arytmetycznego `{}` na `{}`",
+                            "Replaced arithmetic operator `{}` with `{}`",
                             from_op.trim(),
                             to_op.trim()
                         ),
@@ -106,7 +106,7 @@ impl MutationEngine {
                 }
             }
 
-            // 3. Mutacje operatorów logicznych
+            // 3. Logical operator mutations
             for (from_op, to_op) in LOGICAL_OPS.iter() {
                 if line.contains(from_op) {
                     let mutated = line.replacen(from_op, to_op, 1);
@@ -117,7 +117,7 @@ impl MutationEngine {
                         mutated_line: mutated,
                         line_number: line_num,
                         description: format!(
-                            "Zamiana operatora logicznego `{}` na `{}`",
+                            "Replaced logical operator `{}` with `{}`",
                             from_op.trim(),
                             to_op.trim()
                         ),
@@ -127,7 +127,7 @@ impl MutationEngine {
                 }
             }
 
-            // 4. Mutacje wartości boolowskich
+            // 4. Boolean literal mutations
             if line.contains("true") && !line.contains("assert!(true)") {
                 let mutated = line.replacen("true", "false", 1);
                 mutants.push(CodeMutant {
@@ -136,7 +136,7 @@ impl MutationEngine {
                     original_line: line.to_string(),
                     mutated_line: mutated,
                     line_number: line_num,
-                    description: "Odwrócenie literału logicznego `true` na `false`".to_string(),
+                    description: "Flipped boolean literal `true` to `false`".to_string(),
                 });
                 id_counter += 1;
             } else if line.contains("false") {
@@ -147,7 +147,7 @@ impl MutationEngine {
                     original_line: line.to_string(),
                     mutated_line: mutated,
                     line_number: line_num,
-                    description: "Odwrócenie literału logicznego `false` na `true`".to_string(),
+                    description: "Flipped boolean literal `false` to `true`".to_string(),
                 });
                 id_counter += 1;
             }
@@ -156,7 +156,7 @@ impl MutationEngine {
         mutants
     }
 
-    /// Ocenia jakość testu jednostkowego weryfikując czy test potrafi zabić wygenerowane mutanty
+    /// Assesses unit-test quality by checking whether the test can kill the generated mutants
     pub fn evaluate_test_quality(test_code: &str, target_code: &str) -> MutationEvaluationReport {
         let mutants = Self::generate_mutants(target_code);
         let total = mutants.len();
@@ -173,7 +173,7 @@ impl MutationEngine {
             };
         }
 
-        // Heurystyka wykrywania pustych testów (Vacuous / Hollow Tests)
+        // Heuristic for detecting empty tests (Vacuous / Hollow Tests)
         let has_real_assertions = test_code.contains("assert_eq!")
             || test_code.contains("assert_ne!")
             || (test_code.contains("assert!") && !test_code.contains("assert!(true)"));
@@ -190,10 +190,10 @@ impl MutationEngine {
             };
         }
 
-        // Sprawdzamy wrażliwość testu na zmienione operacje
+        // Check how sensitive the test is to the mutated operations
         let mut killed = 0;
         for mutant in &mutants {
-            // Jeśli test bezpośrednio asertuje wartości logiczne lub numeryczne, mutant zostaje zabity
+            // If the test directly asserts boolean or numeric values, the mutant is killed
             match mutant.mutation_type {
                 MutationType::InvertComparison | MutationType::InvertLogical => {
                     if test_code.contains("assert") {

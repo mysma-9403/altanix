@@ -7,16 +7,16 @@ use tokio::sync::RwLock;
 use tracing::info;
 use uuid::Uuid;
 
-/// Pojedyncza reguła architektoniczna lub inwariant wyuczony przez Altanix dla danego repozytorium
+/// A single architectural rule or invariant learned by Altanix for a given repository
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct LearnedRule {
     pub id: String,
     pub rule_text: String,
-    pub source: String, // np. "PR #7 comment by @maintainer", "Auto-Learned AST Invariant", "Console UI"
+    pub source: String, // e.g. "PR #7 comment by @maintainer", "Auto-Learned AST Invariant", "Console UI"
     pub created_at: DateTime<Utc>,
 }
 
-/// Statystyki historyczne i pamięć instytucjonalna konkretnego repozytorium (owner/repo)
+/// Historical statistics and institutional memory of a specific repository (owner/repo)
 #[derive(Debug, Clone, Serialize, Deserialize, Default)]
 pub struct RepositoryMemory {
     pub repo_full_name: String,
@@ -28,9 +28,9 @@ pub struct RepositoryMemory {
     pub updated_at: Option<DateTime<Utc>>,
 }
 
-/// Silnik Pamięci Instytucjonalnej Repozytorium (Altanix Neural Repo Memory™)
-/// Przechowuje wyuczone decyzje architektoniczne, anty-wzorce i gorące ścieżki projektu
-/// pomiędzy kolejnymi Pull Requestami, eliminując zjawisko "amnezji AI".
+/// Repository institutional memory engine (Altanix Neural Repo Memory™).
+/// Persists learned architectural decisions, anti-patterns and project hot paths
+/// across consecutive pull requests, eliminating "AI amnesia".
 #[derive(Clone)]
 pub struct RepoMemoryStore {
     memories: Arc<RwLock<HashMap<String, RepositoryMemory>>>,
@@ -61,13 +61,11 @@ impl RepoMemoryStore {
         if !path.exists() {
             return;
         }
-        if let Ok(content) = std::fs::read_to_string(path) {
-            if let Ok(parsed) = serde_json::from_str::<HashMap<String, RepositoryMemory>>(&content)
-            {
-                if let Ok(mut guard) = self.memories.try_write() {
-                    *guard = parsed;
-                }
-            }
+        if let Ok(content) = std::fs::read_to_string(path)
+            && let Ok(parsed) = serde_json::from_str::<HashMap<String, RepositoryMemory>>(&content)
+            && let Ok(mut guard) = self.memories.try_write()
+        {
+            *guard = parsed;
         }
     }
 
@@ -84,7 +82,7 @@ impl RepoMemoryStore {
         }
     }
 
-    /// Dodaje nową wyuczoną regułę architektoniczną dla repozytorium (np. z komentarza `@altanix-bot learn: ...`)
+    /// Adds a newly learned architectural rule for the repository (e.g. from an `@altanix-bot learn: ...` comment)
     pub async fn learn_rule(
         &self,
         owner: &str,
@@ -111,7 +109,7 @@ impl RepoMemoryStore {
                     ..Default::default()
                 });
 
-            // Unikaj duplikatów
+            // Avoid duplicates
             if !entry
                 .learned_rules
                 .iter()
@@ -125,13 +123,13 @@ impl RepoMemoryStore {
         self.save_to_disk().await;
         self.sync_to_qdrant(owner, repo, &rule).await;
         info!(
-            "🧠 [Neural Repo Memory] Wyuczono nową regułę dla {}/{}: '{}'",
+            "🧠 [Neural Repo Memory] Learned a new rule for {}/{}: '{}'",
             owner, repo, clean_rule
         );
         rule
     }
 
-    /// Asynchronicznie synchronizuje regułę z wektorową bazą danych Qdrant (jeśli dostępna)
+    /// Asynchronously syncs the rule to the Qdrant vector database (if available)
     pub async fn sync_to_qdrant(&self, owner: &str, repo: &str, rule: &LearnedRule) {
         let qdrant_url =
             std::env::var("QDRANT_URL").unwrap_or_else(|_| "http://127.0.0.1:6333".to_string());
@@ -140,7 +138,7 @@ impl RepoMemoryStore {
             .build()
             .unwrap_or_default();
 
-        // 1. Upewnij się, że kolekcja 'altanix_repo_rules' istnieje
+        // 1. Make sure the 'altanix_repo_rules' collection exists
         let create_url = format!("{}/collections/altanix_repo_rules", qdrant_url);
         let _ = client
             .put(&create_url)
@@ -150,7 +148,7 @@ impl RepoMemoryStore {
             .send()
             .await;
 
-        // 2. Wstaw wektor i ładunek semantyczny
+        // 2. Upsert the vector and its semantic payload
         let upsert_url = format!(
             "{}/collections/altanix_repo_rules/points?wait=false",
             qdrant_url
@@ -171,7 +169,7 @@ impl RepoMemoryStore {
         let _ = client.put(&upsert_url).json(&payload).send().await;
     }
 
-    /// Rejestruje statystyki po zakończonym audycie PR (aktualizuje gorące pliki i wykryte paradygmaty)
+    /// Records statistics after a completed PR audit (updates hotspot files and detected paradigms)
     pub async fn record_pr_audit(
         &self,
         owner: &str,
@@ -205,20 +203,20 @@ impl RepoMemoryStore {
         self.save_to_disk().await;
     }
 
-    /// Pobiera pamięć repozytorium
+    /// Returns the memory of a repository
     pub async fn get_memory(&self, owner: &str, repo: &str) -> Option<RepositoryMemory> {
         let key = Self::normalize_key(owner, repo);
         let guard = self.memories.read().await;
         guard.get(&key).cloned()
     }
 
-    /// Pobiera wszystkie zapisane pamięci repozytoriów (do podglądu w Dashboardzie)
+    /// Returns all stored repository memories (for the dashboard view)
     pub async fn list_all_memories(&self) -> Vec<RepositoryMemory> {
         let guard = self.memories.read().await;
         guard.values().cloned().collect()
     }
 
-    /// Formatuje wyuczone reguły i pamięć instytucjonalną do wstrzyknięcia w prompt LLM
+    /// Formats the learned rules and institutional memory for injection into the LLM prompt
     pub async fn format_for_prompt(&self, owner: &str, repo: &str) -> String {
         let mem = match self.get_memory(owner, repo).await {
             Some(m) => m,

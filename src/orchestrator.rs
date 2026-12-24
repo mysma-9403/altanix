@@ -306,12 +306,12 @@ pub fn clean_llm_json(raw: &str) -> String {
     if serde_json::from_str::<serde_json::Value>(without_fence).is_ok() {
         return without_fence.to_string();
     }
-    if let (Some(start), Some(end)) = (without_fence.find('{'), without_fence.rfind('}')) {
-        if start < end {
-            let candidate = &without_fence[start..=end];
-            if serde_json::from_str::<serde_json::Value>(candidate).is_ok() {
-                return candidate.to_string();
-            }
+    if let (Some(start), Some(end)) = (without_fence.find('{'), without_fence.rfind('}'))
+        && start < end
+    {
+        let candidate = &without_fence[start..=end];
+        if serde_json::from_str::<serde_json::Value>(candidate).is_ok() {
+            return candidate.to_string();
         }
     }
     without_fence.to_string()
@@ -1271,14 +1271,14 @@ impl ReviewOrchestrator {
                     .unwrap_or(std::cmp::Ordering::Equal),
             )
         });
-        if let Some(max) = opts.max_comments {
-            if inline_comments.len() > max {
-                let dropped = inline_comments.len() - max;
-                inline_comments.truncate(max);
-                notices.push(format!(
+        if let Some(max) = opts.max_comments
+            && inline_comments.len() > max
+        {
+            let dropped = inline_comments.len() - max;
+            inline_comments.truncate(max);
+            notices.push(format!(
                     "{dropped} lower-priority finding(s) were left out of the inline comments (max_comments = {max}); they remain in the JSON and SARIF reports."
                 ));
-            }
         }
         inline_comments.sort_by(|a, b| {
             a.file_path
@@ -2121,10 +2121,10 @@ fn locate_in_decorated(input: &str, needle: &str) -> Option<(String, usize)> {
         let Some((num, code)) = rest.split_once(" | ") else {
             continue;
         };
-        if let (Some(file), Ok(line_no)) = (&current_file, num.trim().parse::<usize>()) {
-            if code.contains(needle) {
-                return Some((file.clone(), line_no));
-            }
+        if let (Some(file), Ok(line_no)) = (&current_file, num.trim().parse::<usize>())
+            && code.contains(needle)
+        {
+            return Some((file.clone(), line_no));
         }
     }
     None

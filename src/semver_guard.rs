@@ -6,8 +6,8 @@ use std::sync::LazyLock;
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
 pub enum SemVerLevel {
     Major, // Breaking Change!
-    Minor, // Nowa wstecznie kompatybilna funkcja
-    Patch, // Wewnętrzna poprawka/refaktoryzacja bez zmian w publicznym API
+    Minor, // New backwards-compatible functionality
+    Patch, // Internal fix/refactor with no public API changes
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
@@ -57,11 +57,11 @@ static PUB_TYPE_REGEX: LazyLock<Regex> = LazyLock::new(|| {
 pub struct SemVerGuard;
 
 impl SemVerGuard {
-    /// Wyciąga publiczne symbole z kodu źródłowego
+    /// Extracts public symbols from the source code
     pub fn extract_public_api(source_code: &str) -> HashMap<String, ApiSymbol> {
         let mut api = HashMap::new();
 
-        // 1. Publiczne funkcje
+        // 1. Public functions
         for caps in PUB_FN_REGEX.captures_iter(source_code) {
             let name = caps[1].to_string();
             let sig = caps[2].trim().to_string();
@@ -75,7 +75,7 @@ impl SemVerGuard {
             );
         }
 
-        // 2. Publiczne typy (struct, enum, trait)
+        // 2. Public types (struct, enum, trait)
         for caps in PUB_TYPE_REGEX.captures_iter(source_code) {
             let kind = caps[1].to_string();
             let name = caps[2].to_string();
@@ -92,7 +92,7 @@ impl SemVerGuard {
         api
     }
 
-    /// Porównuje publiczne API przed zmianą (baseline) i po zmianie (target)
+    /// Compares the public API before (baseline) and after (target) the change
     pub fn compare_apis(baseline_code: &str, target_code: &str) -> SemVerAuditReport {
         let base_api = Self::extract_public_api(baseline_code);
         let target_api = Self::extract_public_api(target_code);
@@ -101,10 +101,10 @@ impl SemVerGuard {
         let mut breaking_count = 0;
         let mut additions_count = 0;
 
-        // 1. Sprawdź usunięte lub zmodyfikowane symbole z baseline
+        // 1. Check for removed or modified baseline symbols
         for (key, base_sym) in &base_api {
             if let Some(target_sym) = target_api.get(key) {
-                // Symbol istnieje - sprawdź czy sygnatura się zmieniła
+                // Symbol still exists - check whether its signature changed
                 if base_sym.signature != target_sym.signature {
                     breaking_count += 1;
                     findings.push(BreakingChangeFinding {
@@ -119,7 +119,7 @@ impl SemVerGuard {
                     });
                 }
             } else {
-                // Symbol usunięty z publicznego API!
+                // Symbol removed from the public API!
                 breaking_count += 1;
                 let kind = if base_sym.symbol_type == "fn" {
                     ApiChangeKind::RemovedPublicFunction
@@ -139,7 +139,7 @@ impl SemVerGuard {
             }
         }
 
-        // 2. Sprawdź nowe dodane symbole w target
+        // 2. Check for new symbols added in target
         for (key, target_sym) in &target_api {
             if !base_api.contains_key(key) {
                 additions_count += 1;
@@ -161,7 +161,7 @@ impl SemVerGuard {
             }
         }
 
-        // 3. Ustal rekomendację SemVer
+        // 3. Determine the SemVer recommendation
         let recommended_bump = if breaking_count > 0 {
             SemVerLevel::Major
         } else if additions_count > 0 {
@@ -171,13 +171,12 @@ impl SemVerGuard {
         };
 
         let markdown = format!(
-            "### 🏷️ Altanix SemVer Guard — Weryfikacja Kontraktu API\n\n- **Rekomendacja:** `{}`\n- **Breaking Changes:** `{}`\n- **Nowe API:** `{}`\n",
+            "### 🏷️ Altanix SemVer Guard — API Contract Verification\n\n- **Recommendation:** `{}`\n- **Breaking Changes:** `{}`\n- **New API:** `{}`\n",
             match recommended_bump {
                 SemVerLevel::Major =>
-                    "🚨 MAJOR (Wymagane podbicie wersji głównej ze względu na Breaking Changes!)",
-                SemVerLevel::Minor => "✨ MINOR (Nowe wstecznie kompatybilne funkcje publiczne)",
-                SemVerLevel::Patch =>
-                    "🩹 PATCH (Wewnętrzne modyfikacje bez zmian w publicznym kontrakcie)",
+                    "🚨 MAJOR (Major version bump required due to breaking changes!)",
+                SemVerLevel::Minor => "✨ MINOR (New backwards-compatible public functionality)",
+                SemVerLevel::Patch => "🩹 PATCH (Internal changes with no public contract changes)",
             },
             breaking_count,
             additions_count

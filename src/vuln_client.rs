@@ -7,8 +7,8 @@ use std::sync::Arc;
 use tokio::sync::RwLock;
 use tracing::{debug, error, info, warn};
 
-/// Klient do pobierania na żywo najświeższych podatności CVE/GHSA z bazy OSV.dev (Open Source Vulnerabilities)
-/// oraz weryfikacji w rejestrze CISA KEV.
+/// Client that fetches the latest CVE/GHSA advisories live from the OSV.dev (Open Source Vulnerabilities) database
+/// and checks them against the CISA KEV catalog.
 #[derive(Clone)]
 pub struct LiveVulnClient {
     client: reqwest::Client,
@@ -30,7 +30,7 @@ impl LiveVulnClient {
         }
     }
 
-    /// Sprawdza podatności dla pojedynczego pakietu w danym ekosystemie i wersji
+    /// Checks advisories for a single package in the given ecosystem and version
     #[allow(dead_code)]
     pub async fn check_package(
         &self,
@@ -48,7 +48,7 @@ impl LiveVulnClient {
         {
             let cache_read = self.cache.read().await;
             if let Some(cached) = cache_read.get(&cache_key) {
-                debug!("Trafienie w cache podatności dla: {}", cache_key);
+                debug!("vulnerability cache hit for: {}", cache_key);
                 return Ok(cached.clone());
             }
         }
@@ -83,7 +83,7 @@ impl LiveVulnClient {
 
                 let vulns = osv_resp.vulns;
 
-                // Zapisz w pamięci podręcznej
+                // Store in the cache
                 let mut cache_write = self.cache.write().await;
                 cache_write.insert(cache_key, vulns.clone());
 
@@ -91,14 +91,14 @@ impl LiveVulnClient {
             }
             Err(e) => {
                 error!("OSV.dev request for {} failed: {}", package_name, e);
-                // Nie przerywamy całego review, jeśli serwis OSV ma chwilowy przestój
+                // Do not abort the whole review if the OSV service has a transient outage
                 Ok(Vec::new())
             }
         }
     }
 
-    /// Sprawdza listę zależności wyciągniętych z diffa (np. z Cargo.lock lub package.json)
-    /// Wykorzystuje endpoint OSV.dev `querybatch` pozwalający sprawdzić do kilkuset pakietów w 1 zapytaniu HTTP!
+    /// Checks a list of dependencies extracted from the diff (e.g. from Cargo.lock or package.json).
+    /// Uses the OSV.dev `querybatch` endpoint, which checks up to several hundred packages in a single HTTP request.
     pub async fn scan_dependencies(
         &self,
         deps: &[(String, String, Option<String>)], // (ecosystem, name, version)
@@ -110,7 +110,7 @@ impl LiveVulnClient {
         let mut results = HashMap::new();
         let url = "https://api.osv.dev/v1/querybatch";
 
-        // Przetwarzanie w paczkach po maksymalnie 500 zapytań (limit OSV.dev)
+        // Process in batches of at most 500 queries (OSV.dev limit)
         for chunk in deps.chunks(500) {
             let queries: Vec<OsvQuery> = chunk
                 .iter()
@@ -130,16 +130,12 @@ impl LiveVulnClient {
                 Ok(resp) if resp.status().is_success() => {
                     if let Ok(batch_resp) = resp.json::<OsvBatchResponse>().await {
                         for (idx, res) in batch_resp.results.into_iter().enumerate() {
-                            if !res.vulns.is_empty() {
-                                if let Some((_eco, name, ver)) = chunk.get(idx) {
-                                    let key = format!("{}@{}", name, ver.as_deref().unwrap_or("*"));
-                                    info!(
-                                        "advisories found for {}: {} entries",
-                                        key,
-                                        res.vulns.len()
-                                    );
-                                    results.insert(key, res.vulns);
-                                }
+                            if !res.vulns.is_empty()
+                                && let Some((_eco, name, ver)) = chunk.get(idx)
+                            {
+                                let key = format!("{}@{}", name, ver.as_deref().unwrap_or("*"));
+                                info!("advisories found for {}: {} entries", key, res.vulns.len());
+                                results.insert(key, res.vulns);
                             }
                         }
                     }
@@ -156,7 +152,7 @@ impl LiveVulnClient {
         results
     }
 
-    /// Formatuje wykryte podatności do postaci zwięzłego kontekstu XML dla LLM
+    /// Formats the detected advisories as a concise XML context block for the LLM
     pub fn format_vulns_for_prompt(
         &self,
         findings: &HashMap<String, Vec<OsvVulnerability>>,

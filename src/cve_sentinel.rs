@@ -7,7 +7,7 @@ use serde::{Deserialize, Serialize};
 use std::path::Path;
 use tracing::{info, warn};
 
-/// Podatność wykryta w zależności z analizą osiągalności (Reachability)
+/// Vulnerability detected in a dependency, with reachability analysis
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct VulnerableDependency {
     pub package_name: String,
@@ -20,7 +20,7 @@ pub struct VulnerableDependency {
     pub fixed_version: Option<String>,
 }
 
-/// Rekomendowana automatyczna łata aktualizacyjna (Security Patch)
+/// Recommended automatic update patch (security patch)
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct DependencyPatch {
     pub package_name: String,
@@ -31,7 +31,7 @@ pub struct DependencyPatch {
     pub pull_request_body: String,
 }
 
-/// Raport nocnego strażnika ciągłego audytu (Post-Merge CVE Sentinel)
+/// Report of the nightly continuous-audit sentinel (Post-Merge CVE Sentinel)
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct SentinelAuditReport {
     pub timestamp: DateTime<Utc>,
@@ -56,46 +56,46 @@ impl CveSentinel {
         }
     }
 
-    /// Przeprowadza pełny skan wszystkich plików lock w repozytorium
+    /// Runs a full scan of all lock files in the repository
     pub async fn scan_repository<P: AsRef<Path>>(
         &self,
         repo_dir: P,
     ) -> Result<SentinelAuditReport> {
         let repo_path = repo_dir.as_ref();
         info!(
-            "🛡️ Uruchamianie Altanix Post-Merge CVE Sentinel w: {:?}",
+            "🛡️ Starting Altanix Post-Merge CVE Sentinel in: {:?}",
             repo_path
         );
 
         let mut all_deps: Vec<(String, String, Option<String>)> = Vec::new();
 
-        // 1. Wykrywanie Cargo.lock (Rust / crates.io)
+        // 1. Detect Cargo.lock (Rust / crates.io)
         let cargo_lock = repo_path.join("Cargo.lock");
-        if cargo_lock.exists() {
-            if let Ok(content) = std::fs::read_to_string(&cargo_lock) {
-                let deps = DiffParser::parse_cargo_lock_content(&content);
-                info!("Znaleziono {} zależności w Cargo.lock", deps.len());
-                for (name, ver) in deps {
-                    all_deps.push(("crates.io".to_string(), name, Some(ver)));
-                }
+        if cargo_lock.exists()
+            && let Ok(content) = std::fs::read_to_string(&cargo_lock)
+        {
+            let deps = DiffParser::parse_cargo_lock_content(&content);
+            info!("found {} dependencies in Cargo.lock", deps.len());
+            for (name, ver) in deps {
+                all_deps.push(("crates.io".to_string(), name, Some(ver)));
             }
         }
 
-        // 2. Wykrywanie package-lock.json (Node / npm)
+        // 2. Detect package-lock.json (Node / npm)
         let npm_lock = repo_path.join("package-lock.json");
-        if npm_lock.exists() {
-            if let Ok(content) = std::fs::read_to_string(&npm_lock) {
-                let deps = DiffParser::parse_package_lock_content(&content);
-                info!("Znaleziono {} zależności w package-lock.json", deps.len());
-                for (name, ver) in deps {
-                    all_deps.push(("npm".to_string(), name, Some(ver)));
-                }
+        if npm_lock.exists()
+            && let Ok(content) = std::fs::read_to_string(&npm_lock)
+        {
+            let deps = DiffParser::parse_package_lock_content(&content);
+            info!("found {} dependencies in package-lock.json", deps.len());
+            for (name, ver) in deps {
+                all_deps.push(("npm".to_string(), name, Some(ver)));
             }
         }
 
         let total_scanned = all_deps.len();
         if all_deps.is_empty() {
-            warn!("Nie znaleziono żadnych plików lock w {:?}", repo_path);
+            warn!("no lock files found in {:?}", repo_path);
             return Ok(SentinelAuditReport {
                 timestamp: Utc::now(),
                 total_dependencies_scanned: 0,
@@ -105,11 +105,11 @@ impl CveSentinel {
                 high_count: 0,
                 vulnerable_dependencies: Vec::new(),
                 recommended_patches: Vec::new(),
-                markdown_summary: "ℹ️ Brak plików lockfile do przeskanowania.".to_string(),
+                markdown_summary: "ℹ️ No lockfiles to scan.".to_string(),
             });
         }
 
-        // 3. Batch query do OSV.dev i CISA KEV
+        // 3. Batch query to OSV.dev and CISA KEV
         let vuln_map = self.vuln_client.scan_dependencies(&all_deps).await;
 
         let mut vulnerable_items = Vec::new();
@@ -186,7 +186,7 @@ impl CveSentinel {
         })
     }
 
-    /// Sprawdza w kodzie źródłowym (np. w src/), czy nazwa pakietu pojawia się w instrukcjach importu / use
+    /// Checks whether the package name appears in import / use statements in the source code (e.g. under src/)
     fn check_reachability_heuristic(repo_path: &Path, package_name: &str) -> bool {
         let src_dir = repo_path.join("src");
         if !src_dir.exists() {
@@ -202,7 +202,7 @@ impl CveSentinel {
             format!("import '{}'", package_name),
         ];
 
-        // Przeszukujemy pliki w katalogu src
+        // Scan the files in the src directory
         if let Ok(entries) = std::fs::read_dir(src_dir) {
             for entry in entries.flatten() {
                 if let Ok(content) = std::fs::read_to_string(entry.path()) {
@@ -325,7 +325,7 @@ mod tests {
     #[tokio::test]
     async fn test_cve_sentinel_scan_clean() {
         let sentinel = CveSentinel::new();
-        // Skanujemy repozytorium projektu
+        // Scan the project's own repository
         let report = sentinel.scan_repository(".").await.unwrap();
         assert!(report.total_dependencies_scanned > 0);
         assert!(report.markdown_summary.contains("Altanix dependency audit"));

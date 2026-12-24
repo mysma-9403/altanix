@@ -3,18 +3,18 @@ use tracing::warn;
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum ValidationResult {
-    /// Sugestia poprawna syntaktycznie i zgodna z inwariantami projektu
+    /// Suggestion is syntactically valid and consistent with the project's invariants
     Valid,
-    /// Sugestia narusza inwariant architektoniczny projektu (np. zero-copy vs Box<dyn Read>)
+    /// Suggestion violates an architectural invariant of the project (e.g. zero-copy vs Box<dyn Read>)
     ViolatesProjectInvariant(String),
-    /// Błąd składniowy (np. niezbalansowane nawiasy, ucięty kod)
+    /// Syntax error (e.g. unbalanced delimiters, truncated code)
     SyntaxError(String),
 }
 
 pub struct SuggestionValidator;
 
 impl SuggestionValidator {
-    /// Weryfikuje proponowaną zmianę kodu (code suggestion) przed wysłaniem na GitHuba
+    /// Validates a proposed code change (code suggestion) before it is posted to GitHub
     pub fn validate(
         file_path: &str,
         suggestion: &str,
@@ -25,17 +25,17 @@ impl SuggestionValidator {
             return ValidationResult::Valid;
         }
 
-        // 1. Sprawdzenie zbalansowania nawiasów klamrowych, okrągłych i kwadratowych
+        // 1. Check that braces, parentheses and brackets are balanced
         if let Err(err_msg) = Self::check_balanced_delimiters(trimmed) {
             return ValidationResult::SyntaxError(err_msg);
         }
 
-        // 2. Weryfikacja zgodności z inwariantami zapamiętanymi w repozytorium (Neural Repo Memory™)
+        // 2. Check compliance with the invariants remembered for the repository (Neural Repo Memory™)
         let suggestion_lower = trimmed.to_lowercase();
         for rule in learned_rules {
             let rule_lower = rule.rule_text.to_lowercase();
 
-            // Przypadek 1: Inwariant zero-copy przeciwko alokacjom strumieniowym Box<dyn Read>
+            // Case 1: zero-copy invariant (English or Polish rule text) versus Box<dyn Read> stream allocations
             if (rule_lower.contains("zero-copy") || rule_lower.contains("zerokopiow"))
                 && (rule_lower.contains("box<dyn")
                     || rule_lower.contains("read")
@@ -54,7 +54,7 @@ impl SuggestionValidator {
                 ));
             }
 
-            // Przypadek 2: Zakaz klonowania w gorących pętlach
+            // Case 2: no cloning in hot loops
             if (rule_lower.contains("no clone") || rule_lower.contains("never clone"))
                 && suggestion_lower.contains(".clone()")
             {
@@ -64,7 +64,7 @@ impl SuggestionValidator {
                 ));
             }
 
-            // Przypadek 3: Zakaz unwrap() w kodzie produkcyjnym
+            // Case 3: no unwrap() in production code
             if (rule_lower.contains("no unwrap") || rule_lower.contains("never unwrap"))
                 && !file_path.contains("test")
                 && suggestion_lower.contains(".unwrap()")
@@ -76,17 +76,17 @@ impl SuggestionValidator {
             }
         }
 
-        // 3. Weryfikacja syntaktyczna specyficzna dla języka Rust
-        if file_path.ends_with(".rs") {
-            if let Err(e) = Self::validate_rust_syntax(trimmed) {
-                return ValidationResult::SyntaxError(e);
-            }
+        // 3. Rust-specific syntax checks
+        if file_path.ends_with(".rs")
+            && let Err(e) = Self::validate_rust_syntax(trimmed)
+        {
+            return ValidationResult::SyntaxError(e);
         }
 
         ValidationResult::Valid
     }
 
-    /// Sprawdza czy nawiasy w wycinku kodu są zbalansowane
+    /// Checks whether the delimiters in the code snippet are balanced
     fn check_balanced_delimiters(code: &str) -> Result<(), String> {
         let mut brace_stack = Vec::new();
         let mut in_string = false;
@@ -122,15 +122,15 @@ impl SuggestionValidator {
                             ));
                         }
                     } else {
-                        // Może to być pojedyncza linia zamykająca blok, co w diffach bywa dopuszczalne,
-                        // ale nadmiarowe zamknięcie bez otwarcia w sugestii wielolinijkowej jest podejrzane
+                        // This may be a single line closing a block, which is acceptable in diffs,
+                        // but an extra closing delimiter without an opening one in a multi-line suggestion is suspicious
                     }
                 }
                 _ => {}
             }
         }
 
-        // Jeśli w sugestii zostały niezamknięte nawiasy
+        // Unclosed delimiters left in the suggestion
         if !brace_stack.is_empty() {
             return Err(format!(
                 "Unclosed block in the suggestion (missing '{}')",
@@ -141,10 +141,10 @@ impl SuggestionValidator {
         Ok(())
     }
 
-    /// Rygorystyczna kontrola poprawności składniowej dla Rusta
+    /// Strict syntax validity checks for Rust
     fn validate_rust_syntax(code: &str) -> Result<(), String> {
         let trimmed = code.trim();
-        // 1. Sprawdź czy nie ma urwanych słów kluczowych na końcu
+        // 1. Check for a truncated keyword at the end
         if trimmed.ends_with("let")
             || trimmed.ends_with("fn")
             || trimmed.ends_with("struct")
@@ -155,7 +155,7 @@ impl SuggestionValidator {
             return Err("Suggestion ends in the middle of a keyword".to_string());
         }
 
-        // 2. Sprawdź czy operatory logiczne lub arytmetyczne nie wiszą na końcu sugestii
+        // 2. Check that no logical or arithmetic operator dangles at the end of the suggestion
         if trimmed.ends_with("&&")
             || trimmed.ends_with("||")
             || trimmed.ends_with("==")
@@ -166,7 +166,7 @@ impl SuggestionValidator {
             return Err("Suggestion ends with a dangling binary operator".to_string());
         }
 
-        // 3. Sprawdź czy instrukcje przypisania są zakończone średnikiem lub klamrą
+        // 3. Check that assignment statements end with a semicolon or a brace
         if trimmed.starts_with("let ")
             && !trimmed.ends_with(';')
             && !trimmed.ends_with('}')
@@ -175,7 +175,7 @@ impl SuggestionValidator {
             return Err("Missing ';' after a let statement".to_string());
         }
 
-        // 4. Sprawdź czy makra (np. format!, println!) mają zbalansowany nawias wywołania
+        // 4. Check that macros (e.g. format!, println!) have a balanced invocation parenthesis
         if trimmed.contains("!") && trimmed.ends_with('!') {
             return Err("Unfinished macro invocation (dangling '!')".to_string());
         }

@@ -24,10 +24,10 @@ pub fn cache_dir() -> PathBuf {
     if let Some(xdg) = non_empty_env("XDG_CACHE_HOME") {
         return xdg.join("altanix");
     }
-    if cfg!(windows) {
-        if let Some(local) = non_empty_env("LOCALAPPDATA") {
-            return local.join("altanix").join("cache");
-        }
+    if cfg!(windows)
+        && let Some(local) = non_empty_env("LOCALAPPDATA")
+    {
+        return local.join("altanix").join("cache");
     }
     if let Some(home) = non_empty_env("HOME").or_else(|| non_empty_env("USERPROFILE")) {
         if cfg!(target_os = "macos") {

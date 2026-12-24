@@ -12,7 +12,7 @@ static IMPORT_REGEX: LazyLock<Regex> = LazyLock::new(|| {
     Regex::new(r"(?m)(?:use\s+|import\s+(?:\{[^}]*\}|\*|\w+)\s+from\s+['\x22]|from\s+[\w.]+\s+import\s+)([\w:]+)").unwrap()
 });
 
-/// Symbol wyodrębniony z kodu (funkcja, struktura, metoda, interfejs)
+/// Symbol extracted from code (function, struct, method, interface)
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
 pub struct SymbolDef {
     pub name: String,
@@ -31,7 +31,7 @@ pub enum SymbolKind {
     Unknown,
 }
 
-/// Odwołanie / wywołanie symbolu w innym pliku (Caller / Reference)
+/// Reference to / call of a symbol from another file (Caller / Reference)
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct SymbolCaller {
     pub symbol_name: String,
@@ -40,12 +40,12 @@ pub struct SymbolCaller {
     pub call_snippet: String,
 }
 
-/// Graf symboli repozytorium i powiązań międzyplikowych (Cross-File Symbol Graph)
+/// Graph of repository symbols and their cross-file relationships (Cross-File Symbol Graph)
 #[derive(Debug, Clone, Default)]
 pub struct SymbolGraph {
-    /// Definicje symboli: symbol_name -> lista definicji (może być przeciążenie lub w różnych modułach)
+    /// Symbol definitions: symbol_name -> list of definitions (overloads or definitions in different modules)
     pub definitions: HashMap<String, Vec<SymbolDef>>,
-    /// Wywołania symboli spoza zmodyfikowanych linii: symbol_name -> lista wywołujących
+    /// Calls to symbols from outside the modified lines: symbol_name -> list of callers
     pub callers: HashMap<String, Vec<SymbolCaller>>,
 }
 
@@ -54,7 +54,7 @@ impl SymbolGraph {
         Self::default()
     }
 
-    /// Buduje graf symboli na podstawie diffa PR-a oraz opcjonalnej zawartości pozostałych plików repozytorium
+    /// Builds the symbol graph from the PR diff and, optionally, the contents of the remaining repository files
     pub fn build(
         diff_files: &[FileDiff],
         cached_repo_files: Option<&HashMap<String, String>>,
@@ -62,7 +62,7 @@ impl SymbolGraph {
         let mut graph = Self::new();
         let mut modified_symbol_names = HashSet::new();
 
-        // 1. Ekstrakcja symboli zmodyfikowanych w diffie
+        // 1. Extract the symbols modified in the diff
         for file in diff_files {
             let extracted = crate::ast_engine::AstEngine::extract_modified_symbols(file);
             for sym_name in extracted {
@@ -80,12 +80,12 @@ impl SymbolGraph {
             }
         }
 
-        // 2. Jeśli mamy dostęp do plików repozytorium (z lokalnego dysku lub pamięci cache),
-        // przeskanuj je w poszukiwaniu wywołujących (Callers) dla zmodyfikowanych symboli
+        // 2. If the repository files are available (from the local disk or the cache),
+        // scan them for callers of the modified symbols
         if let Some(repo_files) = cached_repo_files {
             for (path, content) in repo_files {
                 let is_diff_file = diff_files.iter().any(|d| d.new_path == *path);
-                // Szukamy wywołań w plikach spoza diffa lub w innych modułach
+                // Look for calls in files outside the diff or in other modules
                 for (line_idx, line) in content.lines().enumerate() {
                     let line_trimmed = line.trim();
                     if line_trimmed.starts_with("//")
@@ -98,7 +98,7 @@ impl SymbolGraph {
                     for caps in CALL_REGEX.captures_iter(line) {
                         let called = &caps[1];
                         if modified_symbol_names.contains(called) {
-                            // Unikaj samowywołań w tej samej definicji
+                            // Skip self-references inside the symbol's own definition
                             if !is_diff_file || !line.contains(&format!("fn {}", called)) {
                                 graph.callers.entry(called.to_string()).or_default().push(
                                     SymbolCaller {
@@ -118,7 +118,7 @@ impl SymbolGraph {
         graph
     }
 
-    /// Skanuje lokalne pliki repozytorium na dysku w poszukiwaniu wywołań zmodyfikowanych symboli
+    /// Scans the local repository files on disk for calls to the modified symbols
     pub async fn scan_local_workspace_callers(
         &mut self,
         root_dir: &std::path::Path,
@@ -131,7 +131,7 @@ impl SymbolGraph {
         let symbol_set: HashSet<String> = modified_symbols.iter().cloned().collect();
         let mut files_to_scan = Vec::new();
 
-        // Rekurencyjne zebranie plików kodu (Rust, TS, JS, Python, Go)
+        // Recursively collect source files (Rust, TS, JS, Python, Go)
         let mut dirs = vec![root_dir.to_path_buf()];
         while let Some(dir) = dirs.pop() {
             if let Ok(mut entries) = tokio::fs::read_dir(&dir).await {
@@ -194,7 +194,7 @@ impl SymbolGraph {
         }
     }
 
-    /// Formatuje podsumowanie wpływu międzyplikowego (Cross-File Blast Radius) do promptu LLM
+    /// Formats the cross-file impact summary (Cross-File Blast Radius) for the LLM prompt
     pub fn format_cross_file_impact_prompt(&self) -> String {
         if self.callers.is_empty() {
             return String::new();
@@ -231,7 +231,7 @@ impl SymbolGraph {
         output
     }
 
-    /// Generuje krawędzie Mermaid dla powiązań międzyplikowych
+    /// Generates Mermaid edges for the cross-file relationships
     pub fn generate_mermaid_cross_file_edges(&self) -> Vec<String> {
         let mut edges = Vec::new();
         for (sym, callers) in &self.callers {

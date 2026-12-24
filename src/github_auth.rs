@@ -26,8 +26,8 @@ struct CachedToken {
     expires_at: chrono::DateTime<Utc>,
 }
 
-/// Zarządca uwierzytelniania GitHub App: generowanie JWT oraz automatyczne
-/// pobieranie i odnawianie Installation Access Tokens
+/// GitHub App authentication manager: generates JWTs and automatically
+/// fetches and refreshes Installation Access Tokens
 #[derive(Clone)]
 pub struct GitHubAppAuth {
     app_id: u64,
@@ -37,10 +37,10 @@ pub struct GitHubAppAuth {
 }
 
 impl GitHubAppAuth {
-    /// Inicjalizuje uwierzytelnianie GitHub App z kluczem prywatnym RSA (.pem)
+    /// Initializes GitHub App authentication from an RSA private key (.pem)
     pub fn new(app_id: u64, private_key_pem: &str) -> Result<Self> {
         let encoding_key = EncodingKey::from_rsa_pem(private_key_pem.as_bytes())
-            .context("Niepoprawny klucz prywatny RSA (.pem) dla GitHub App")?;
+            .context("Invalid RSA private key (.pem) for the GitHub App")?;
 
         let client = reqwest::Client::builder()
             .timeout(std::time::Duration::from_secs(15))
@@ -56,11 +56,11 @@ impl GitHubAppAuth {
         })
     }
 
-    /// Generuje krótkotrwały JWT (RS256) do autoryzacji żądań na poziomie aplikacji
+    /// Generates a short-lived JWT (RS256) for app-level API requests
     pub fn generate_app_jwt(&self) -> Result<String> {
         let now = Utc::now();
-        let iat = (now - Duration::seconds(60)).timestamp(); // 60s w przeszłość na wypadek desynchronizacji zegarów
-        let exp = (now + Duration::minutes(9)).timestamp(); // Maksimum dozwolone przez GitHub to 10 minut
+        let iat = (now - Duration::seconds(60)).timestamp(); // 60s in the past to tolerate clock skew
+        let exp = (now + Duration::minutes(9)).timestamp(); // GitHub allows at most 10 minutes
 
         let claims = GitHubAppClaims {
             iat,
@@ -72,28 +72,28 @@ impl GitHubAppAuth {
         header.typ = Some("JWT".to_string());
 
         let token = encode(&header, &claims, &self.encoding_key)
-            .context("Błąd podczas podpisywania JWT kluczem RSA")?;
+            .context("Failed to sign JWT with the RSA key")?;
 
         Ok(token)
     }
 
-    /// Pobiera ważny token instalacji (z pamięci podręcznej lub wymieniając JWT w GitHub API)
+    /// Returns a valid installation token (from cache, or by exchanging a JWT via the GitHub API)
     pub async fn get_installation_token(&self, installation_id: u64) -> Result<String> {
-        // 1. Sprawdź pamięć podręczną (z 5-minutowym marginesem bezpieczeństwa)
+        // 1. Check the cache (with a 5-minute safety margin)
         {
             let cache = self.token_cache.read().await;
-            if let Some(cached) = cache.get(&installation_id) {
-                if cached.expires_at > Utc::now() + Duration::minutes(5) {
-                    debug!(
-                        "Użyto stokenizowanego tokenu z cache dla instalacji {}",
-                        installation_id
-                    );
-                    return Ok(cached.token.clone());
-                }
+            if let Some(cached) = cache.get(&installation_id)
+                && cached.expires_at > Utc::now() + Duration::minutes(5)
+            {
+                debug!(
+                    "Using cached installation token for installation {}",
+                    installation_id
+                );
+                return Ok(cached.token.clone());
             }
         }
 
-        // 2. Wymiana JWT na Installation Access Token
+        // 2. Exchange the JWT for an Installation Access Token
         let jwt = self.generate_app_jwt()?;
         let url = format!(
             "https://api.github.com/app/installations/{}/access_tokens",
@@ -101,7 +101,7 @@ impl GitHubAppAuth {
         );
 
         info!(
-            "Wymiana JWT na Installation Token dla instalacji ID: {}",
+            "Exchanging JWT for an Installation Token, installation ID: {}",
             installation_id
         );
 
@@ -112,13 +112,13 @@ impl GitHubAppAuth {
             .header("Accept", "application/vnd.github+json")
             .send()
             .await
-            .context("Błąd żądania do GitHub API przy pobieraniu tokenu instalacji")?;
+            .context("GitHub API request failed while fetching the installation token")?;
 
         if !resp.status().is_success() {
             let status = resp.status();
             let err_body = resp.text().await.unwrap_or_default();
             error!(
-                "GitHub API odrzuciło wymianę tokenu {}: {}",
+                "GitHub API rejected the token exchange {}: {}",
                 status, err_body
             );
             anyhow::bail!("GitHub App token error: {} - {}", status, err_body);
@@ -127,9 +127,9 @@ impl GitHubAppAuth {
         let token_resp: InstallationTokenResponse = resp
             .json()
             .await
-            .context("Błąd parsowania odpowiedzi Installation Token z GitHub API")?;
+            .context("Failed to parse the Installation Token response from the GitHub API")?;
 
-        // 3. Zapisz w pamięci podręcznej
+        // 3. Store in the cache
         {
             let mut cache = self.token_cache.write().await;
             cache.insert(
@@ -142,13 +142,13 @@ impl GitHubAppAuth {
         }
 
         info!(
-            "✅ Uzyskano nowy token instalacji dla ID: {} (wygasa: {})",
+            "✅ Obtained a new installation token for ID: {} (expires: {})",
             installation_id, token_resp.expires_at
         );
         Ok(token_resp.token)
     }
 
-    /// Pobiera listę wszystkich aktywnych instalacji aplikacji GitHub
+    /// Lists all active installations of the GitHub App
     pub async fn list_installations(&self) -> Result<Vec<serde_json::Value>> {
         let jwt = self.generate_app_jwt()?;
         let resp = self
@@ -159,7 +159,7 @@ impl GitHubAppAuth {
             .header("User-Agent", "Altanix-Bot")
             .send()
             .await
-            .context("Błąd pobierania listy instalacji GitHub App")?;
+            .context("Failed to list GitHub App installations")?;
 
         if !resp.status().is_success() {
             let status = resp.status();
@@ -171,7 +171,7 @@ impl GitHubAppAuth {
         Ok(list)
     }
 
-    /// Wyszukuje ID instalacji GitHub App dla podanego właściciela repozytorium (użytkownik lub organizacja)
+    /// Finds the GitHub App installation ID for the given repository owner (user or organization)
     pub async fn find_installation_id_for_owner(&self, owner: &str) -> Result<Option<u64>> {
         let installs = self.list_installations().await?;
         for inst in installs {
@@ -179,12 +179,10 @@ impl GitHubAppAuth {
                 .get("account")
                 .and_then(|a| a.get("login"))
                 .and_then(|l| l.as_str())
+                && login.eq_ignore_ascii_case(owner)
+                && let Some(id) = inst.get("id").and_then(|i| i.as_u64())
             {
-                if login.eq_ignore_ascii_case(owner) {
-                    if let Some(id) = inst.get("id").and_then(|i| i.as_u64()) {
-                        return Ok(Some(id));
-                    }
-                }
+                return Ok(Some(id));
             }
         }
         Ok(None)

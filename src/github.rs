@@ -132,10 +132,10 @@ impl GitHubClient {
             "application/vnd.github+json".parse().unwrap(),
         );
         headers.insert("X-GitHub-Api-Version", "2022-11-28".parse().unwrap());
-        if let Some(tok) = &self.token {
-            if let Ok(value) = format!("Bearer {tok}").parse() {
-                headers.insert(reqwest::header::AUTHORIZATION, value);
-            }
+        if let Some(tok) = &self.token
+            && let Ok(value) = format!("Bearer {tok}").parse()
+        {
+            headers.insert(reqwest::header::AUTHORIZATION, value);
         }
         headers
     }
@@ -375,12 +375,12 @@ impl GitHubClient {
         opts: &PublishOptions<'_>,
     ) -> Result<PublishReport> {
         let mut report = PublishReport::default();
-        if let Some(cancel) = cancel_token {
-            if cancel.load(Ordering::Relaxed) {
-                warn!("review publication cancelled: a newer commit arrived");
-                report.note = Some("cancelled: a newer commit arrived".to_string());
-                return Ok(report);
-            }
+        if let Some(cancel) = cancel_token
+            && cancel.load(Ordering::Relaxed)
+        {
+            warn!("review publication cancelled: a newer commit arrived");
+            report.note = Some("cancelled: a newer commit arrived".to_string());
+            return Ok(report);
         }
 
         let reviews_url = format!(
@@ -399,22 +399,21 @@ impl GitHubClient {
                 .headers(self.headers())
                 .send()
                 .await
+                && let Ok(reviews) = resp.json::<Vec<serde_json::Value>>().await
             {
-                if let Ok(reviews) = resp.json::<Vec<serde_json::Value>>().await {
-                    for rev in reviews {
-                        let id = rev["id"].as_u64().unwrap_or(0);
-                        let login = rev["user"]["login"]
-                            .as_str()
-                            .unwrap_or("")
-                            .to_ascii_lowercase();
-                        let body = rev["body"].as_str().unwrap_or("").to_string();
-                        if id > 0
-                            && (body.contains(REVIEW_MARKER)
-                                || body.contains("Altanix Code Review")
-                                || login.contains("altanix"))
-                        {
-                            existing_bot_reviews.push((id, body));
-                        }
+                for rev in reviews {
+                    let id = rev["id"].as_u64().unwrap_or(0);
+                    let login = rev["user"]["login"]
+                        .as_str()
+                        .unwrap_or("")
+                        .to_ascii_lowercase();
+                    let body = rev["body"].as_str().unwrap_or("").to_string();
+                    if id > 0
+                        && (body.contains(REVIEW_MARKER)
+                            || body.contains("Altanix Code Review")
+                            || login.contains("altanix"))
+                    {
+                        existing_bot_reviews.push((id, body));
                     }
                 }
             }
@@ -428,22 +427,21 @@ impl GitHubClient {
                 .headers(self.headers())
                 .send()
                 .await
+                && let Ok(comments) = resp.json::<Vec<serde_json::Value>>().await
             {
-                if let Ok(comments) = resp.json::<Vec<serde_json::Value>>().await {
-                    for c in comments {
-                        let login = c["user"]["login"]
-                            .as_str()
-                            .unwrap_or("")
-                            .to_ascii_lowercase();
-                        let body = c["body"].as_str().unwrap_or("");
-                        if body.contains(INLINE_MARKER) || login.contains("altanix") {
-                            let path = c["path"].as_str().unwrap_or("").to_string();
-                            let line = c["line"]
-                                .as_u64()
-                                .or_else(|| c["original_line"].as_u64())
-                                .unwrap_or(0) as usize;
-                            existing_inline.push((path, line, signature(body)));
-                        }
+                for c in comments {
+                    let login = c["user"]["login"]
+                        .as_str()
+                        .unwrap_or("")
+                        .to_ascii_lowercase();
+                    let body = c["body"].as_str().unwrap_or("");
+                    if body.contains(INLINE_MARKER) || login.contains("altanix") {
+                        let path = c["path"].as_str().unwrap_or("").to_string();
+                        let line = c["line"]
+                            .as_u64()
+                            .or_else(|| c["original_line"].as_u64())
+                            .unwrap_or(0) as usize;
+                        existing_inline.push((path, line, signature(body)));
                     }
                 }
             }
@@ -581,25 +579,23 @@ impl GitHubClient {
                     .send()
                     .await;
             }
-            if let Some(last_id) = keep_last {
-                if let Ok(put_resp) = self
+            if let Some(last_id) = keep_last
+                && let Ok(put_resp) = self
                     .client
                     .put(format!("{reviews_url}/{last_id}"))
                     .headers(self.headers())
                     .json(&serde_json::json!({ "body": payload.body }))
                     .send()
                     .await
-                {
-                    if put_resp.status().is_success() {
-                        info!(
-                            review_id = last_id,
-                            "updated the existing review summary in place"
-                        );
-                        report.posted = true;
-                        report.updated_in_place = true;
-                        return Ok(report);
-                    }
-                }
+                && put_resp.status().is_success()
+            {
+                info!(
+                    review_id = last_id,
+                    "updated the existing review summary in place"
+                );
+                report.posted = true;
+                report.updated_in_place = true;
+                return Ok(report);
             }
         }
 
@@ -670,15 +666,14 @@ impl GitHubClient {
             .json(&fallback_payload)
             .send()
             .await
+            && f_resp.status().is_success()
         {
-            if f_resp.status().is_success() {
-                report.posted = true;
-                report.inline_comments = 0;
-                report.note = Some(format!(
-                    "inline placement rejected (HTTP {status}); findings were listed in the summary instead"
-                ));
-                return Ok(report);
-            }
+            report.posted = true;
+            report.inline_comments = 0;
+            report.note = Some(format!(
+                "inline placement rejected (HTTP {status}); findings were listed in the summary instead"
+            ));
+            return Ok(report);
         }
 
         // Fallback 2: plain conversation comment.
@@ -693,15 +688,14 @@ impl GitHubClient {
             .json(&serde_json::json!({ "body": folded_body }))
             .send()
             .await
+            && c_resp.status().is_success()
         {
-            if c_resp.status().is_success() {
-                report.posted = true;
-                report.inline_comments = 0;
-                report.note = Some(format!(
-                    "review API rejected the payload (HTTP {status}); posted as a conversation comment instead"
-                ));
-                return Ok(report);
-            }
+            report.posted = true;
+            report.inline_comments = 0;
+            report.note = Some(format!(
+                "review API rejected the payload (HTTP {status}); posted as a conversation comment instead"
+            ));
+            return Ok(report);
         }
 
         anyhow::bail!("GitHub API error while publishing the review: HTTP {status} - {err_text}")
@@ -730,18 +724,16 @@ impl GitHubClient {
             .headers(self.headers())
             .send()
             .await
+            && resp.status().is_success()
+            && let Ok(data) = resp.json::<serde_json::Value>().await
         {
-            if resp.status().is_success() {
-                if let Ok(data) = resp.json::<serde_json::Value>().await {
-                    ctx.description = data["description"].as_str().map(str::to_string);
-                    ctx.primary_language = data["language"].as_str().map(str::to_string);
-                    if let Some(topics) = data["topics"].as_array() {
-                        ctx.topics = topics
-                            .iter()
-                            .filter_map(|t| t.as_str().map(str::to_string))
-                            .collect();
-                    }
-                }
+            ctx.description = data["description"].as_str().map(str::to_string);
+            ctx.primary_language = data["language"].as_str().map(str::to_string);
+            if let Some(topics) = data["topics"].as_array() {
+                ctx.topics = topics
+                    .iter()
+                    .filter_map(|t| t.as_str().map(str::to_string))
+                    .collect();
             }
         }
 
@@ -756,12 +748,10 @@ impl GitHubClient {
             .headers(readme_headers)
             .send()
             .await
+            && resp.status().is_success()
+            && let Ok(text) = resp.text().await
         {
-            if resp.status().is_success() {
-                if let Ok(text) = resp.text().await {
-                    ctx.readme_summary = Some(text.chars().take(2_500).collect());
-                }
-            }
+            ctx.readme_summary = Some(text.chars().take(2_500).collect());
         }
 
         for candidate in [
@@ -783,14 +773,12 @@ impl GitHubClient {
                 .headers(guide_headers)
                 .send()
                 .await
+                && resp.status().is_success()
+                && let Ok(text) = resp.text().await
             {
-                if resp.status().is_success() {
-                    if let Ok(text) = resp.text().await {
-                        let trimmed: String = text.chars().take(1_800).collect();
-                        ctx.custom_guidelines = Some(format!("[File: {candidate}]\n{trimmed}"));
-                        break;
-                    }
-                }
+                let trimmed: String = text.chars().take(1_800).collect();
+                ctx.custom_guidelines = Some(format!("[File: {candidate}]\n{trimmed}"));
+                break;
             }
         }
 
@@ -804,20 +792,17 @@ impl GitHubClient {
             .headers(self.headers())
             .send()
             .await
+            && resp.status().is_success()
+            && let Ok(tree_json) = resp.json::<serde_json::Value>().await
+            && let Some(entries) = tree_json["tree"].as_array()
         {
-            if resp.status().is_success() {
-                if let Ok(tree_json) = resp.json::<serde_json::Value>().await {
-                    if let Some(entries) = tree_json["tree"].as_array() {
-                        let paths: Vec<String> = entries
-                            .iter()
-                            .filter(|e| e["type"].as_str() == Some("blob"))
-                            .filter_map(|e| e["path"].as_str().map(str::to_string))
-                            .take(1_500)
-                            .collect();
-                        ctx.populate_conventions_from_paths(&paths);
-                    }
-                }
-            }
+            let paths: Vec<String> = entries
+                .iter()
+                .filter(|e| e["type"].as_str() == Some("blob"))
+                .filter_map(|e| e["path"].as_str().map(str::to_string))
+                .take(1_500)
+                .collect();
+            ctx.populate_conventions_from_paths(&paths);
         }
         ctx
     }

@@ -16,7 +16,7 @@ server for coding agents, and optionally as a self-hosted GitHub App.
 [![CI](https://github.com/mysma-9403/altanix/actions/workflows/ci.yml/badge.svg)](https://github.com/mysma-9403/altanix/actions/workflows/ci.yml)
 [![Release](https://img.shields.io/github/v/release/mysma-9403/altanix?include_prereleases)](https://github.com/mysma-9403/altanix/releases)
 [![License: MIT](https://img.shields.io/badge/License-MIT-blue.svg)](LICENSE)
-[![Rust 1.85+](https://img.shields.io/badge/rust-1.85%2B-orange.svg)](Cargo.toml)
+[![Rust 1.88+](https://img.shields.io/badge/rust-1.88%2B-orange.svg)](Cargo.toml)
 
 Polish readers: [README.pl.md](README.pl.md).
 
@@ -62,7 +62,7 @@ curl -fsSL https://raw.githubusercontent.com/mysma-9403/altanix/main/install.sh 
 # Windows (PowerShell)
 irm https://raw.githubusercontent.com/mysma-9403/altanix/main/install.ps1 | iex
 
-# From source (Rust 1.85+)
+# From source (Rust 1.88+)
 cargo install --locked --git https://github.com/mysma-9403/altanix altanix
 
 # Container

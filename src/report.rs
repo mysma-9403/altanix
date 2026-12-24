@@ -312,14 +312,14 @@ pub fn generate_html_report(
                 c.cve_or_ghsa_id.as_deref().map(|id| format!("<span class=\"tag src\">{}</span>", escape_html(id))).unwrap_or_default(),
                 escape_html(&c.comment_body)
             ));
-            if let Some(suggestion) = &c.suggested_code_replacement {
-                if !suggestion.trim().is_empty() {
-                    html.push_str(&format!(
-                        "<details><summary>{}</summary><pre>{}</pre></details>",
-                        escape_html(l.suggestion),
-                        escape_html(suggestion)
-                    ));
-                }
+            if let Some(suggestion) = &c.suggested_code_replacement
+                && !suggestion.trim().is_empty()
+            {
+                html.push_str(&format!(
+                    "<details><summary>{}</summary><pre>{}</pre></details>",
+                    escape_html(l.suggestion),
+                    escape_html(suggestion)
+                ));
             }
             if !c.reasoning_chain.trim().is_empty()
                 && c.reasoning_chain.trim() != c.comment_body.trim()

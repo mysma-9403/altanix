@@ -263,13 +263,13 @@ pub fn render_review_markdown(
         md.push('\n');
     }
 
-    if let Some(mermaid) = &review.pr_summary.mermaid_blast_radius {
-        if !mermaid.trim().is_empty() {
-            md.push_str(s.blast);
-            md.push_str("\n```mermaid\n");
-            md.push_str(mermaid.trim());
-            md.push_str("\n```\n\n");
-        }
+    if let Some(mermaid) = &review.pr_summary.mermaid_blast_radius
+        && !mermaid.trim().is_empty()
+    {
+        md.push_str(s.blast);
+        md.push_str("\n```mermaid\n");
+        md.push_str(mermaid.trim());
+        md.push_str("\n```\n\n");
     }
 
     if !review.pr_summary.hot_path_alerts.is_empty() {

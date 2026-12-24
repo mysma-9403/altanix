@@ -51,14 +51,14 @@ pub fn verify_gitlab_token(expected: &str, provided: Option<&str>) -> bool {
 
 /// Wyznacza bazowy URL instancji GitLab (wspiera gitlab.com oraz instancje Self-Hosted)
 pub fn derive_gitlab_base_url(project_web_url: Option<&str>) -> String {
-    if let Some(url) = project_web_url {
-        if let Some(scheme_end) = url.find("://") {
-            let after = &url[scheme_end + 3..];
-            let host_end = after.find('/').unwrap_or(after.len());
-            let host = &after[..host_end];
-            if !host.is_empty() {
-                return format!("{}://{}", &url[..scheme_end], host);
-            }
+    if let Some(url) = project_web_url
+        && let Some(scheme_end) = url.find("://")
+    {
+        let after = &url[scheme_end + 3..];
+        let host_end = after.find('/').unwrap_or(after.len());
+        let host = &after[..host_end];
+        if !host.is_empty() {
+            return format!("{}://{}", &url[..scheme_end], host);
         }
     }
     "https://gitlab.com".to_string()

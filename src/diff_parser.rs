@@ -90,10 +90,10 @@ impl DiffParser {
 
         for line in diff_text.lines() {
             if line.starts_with("diff --git ") {
-                if let Some(hunk) = current_hunk.take() {
-                    if let Some(f) = current_file.as_mut() {
-                        f.hunks.push(hunk);
-                    }
+                if let Some(hunk) = current_hunk.take()
+                    && let Some(f) = current_file.as_mut()
+                {
+                    f.hunks.push(hunk);
                 }
                 if let Some(f) = current_file.take() {
                     files.push(f);
@@ -144,10 +144,10 @@ impl DiffParser {
             }
 
             if let Some(caps) = HUNK_HEADER_REGEX.captures(line) {
-                if let Some(hunk) = current_hunk.take() {
-                    if let Some(f) = current_file.as_mut() {
-                        f.hunks.push(hunk);
-                    }
+                if let Some(hunk) = current_hunk.take()
+                    && let Some(f) = current_file.as_mut()
+                {
+                    f.hunks.push(hunk);
                 }
 
                 let old_start: usize = caps.get(1).map_or(1, |m| m.as_str().parse().unwrap_or(1));
@@ -201,10 +201,10 @@ impl DiffParser {
             }
         }
 
-        if let Some(hunk) = current_hunk.take() {
-            if let Some(f) = current_file.as_mut() {
-                f.hunks.push(hunk);
-            }
+        if let Some(hunk) = current_hunk.take()
+            && let Some(f) = current_file.as_mut()
+        {
+            f.hunks.push(hunk);
         }
         if let Some(f) = current_file.take() {
             files.push(f);

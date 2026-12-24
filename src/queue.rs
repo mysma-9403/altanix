@@ -7,7 +7,7 @@ use tokio::time::sleep;
 use tokio_util::sync::CancellationToken;
 use tracing::{info, warn};
 
-/// Identyfikator zadania w kolejce: pr:{owner}/{repo}#{pull_number}
+/// Queue job identifier: pr:{owner}/{repo}#{pull_number}
 #[derive(Debug, Clone, Hash, PartialEq, Eq)]
 pub struct PrJobKey {
     pub owner: String,
@@ -21,7 +21,7 @@ impl PrJobKey {
     }
 }
 
-/// Dane zadania analizy PR
+/// Payload of a PR analysis job
 #[derive(Debug, Clone)]
 #[allow(dead_code)]
 pub struct PrJob {
@@ -38,7 +38,7 @@ struct ActiveJobEntry {
     current_head_sha: String,
 }
 
-/// Menedżer kolejki z mechanizmem Debounce (15s opóźnienia) oraz Preemption (wywłaszczanie starych commitów)
+/// Queue manager with debouncing (15s delay) and preemption (cancelling analysis of superseded commits)
 #[derive(Clone)]
 pub struct QueueManager {
     debounce_duration: Duration,
@@ -53,8 +53,8 @@ impl QueueManager {
         }
     }
 
-    /// Rejestruje nowe zdarzenie z webhooka GitHuba (np. synchronize lub opened)
-    /// z automatycznym debouncingiem i wywłaszczaniem trwającej analizy
+    /// Registers a new GitHub webhook event (e.g. synchronize or opened)
+    /// with automatic debouncing and preemption of any in-flight analysis
     pub async fn enqueue<F, Fut>(&self, job: PrJob, processor: F) -> Result<()>
     where
         F: FnOnce(PrJob, CancellationToken) -> Fut + Send + 'static + Clone,
@@ -63,19 +63,19 @@ impl QueueManager {
         let job_key = job.key.clone();
         let key_str = job_key.to_string_key();
 
-        // 1. Sprawdź, czy dla tego PR trwa już analiza lub oczekiwanie
+        // 1. Check whether an analysis or debounce wait is already in progress for this PR
         {
             let mut jobs = self.active_jobs.write().await;
             if let Some(existing) = jobs.get(&job_key) {
                 info!(
-                    "⚡ Preemption (Wywłaszczanie): Anulowanie trwającej analizy dla commita {} na rzecz nowego commita {} ({})",
+                    "⚡ Preemption: cancelling in-flight analysis of commit {} in favour of new commit {} ({})",
                     existing.current_head_sha, job.head_sha, key_str
                 );
-                // Anuluj natychmiast zadanie potomne (przerywa zapytania do LLM)
+                // Cancel the child task immediately (aborts in-flight LLM requests)
                 existing.cancellation_token.cancel();
             }
 
-            // Utwórz nowy token anulowania dla bieżącego commita
+            // Create a new cancellation token for the current commit
             let new_token = CancellationToken::new();
             jobs.insert(
                 job_key.clone(),
@@ -86,14 +86,14 @@ impl QueueManager {
             );
         }
 
-        // 2. Uruchom zadanie z oknem debounce (np. 15 sekund)
+        // 2. Spawn the job with a debounce window (e.g. 15 seconds)
         let active_map = self.active_jobs.clone();
         let debounce = self.debounce_duration;
         let job_clone = job.clone();
 
         tokio::spawn(async move {
             info!(
-                "⏳ Rozpoczęto okno Debounce ({}s) dla zadania {}",
+                "⏳ Debounce window ({}s) started for job {}",
                 debounce.as_secs(),
                 key_str
             );
@@ -110,15 +110,15 @@ impl QueueManager {
 
             tokio::select! {
                 _ = sleep(debounce) => {
-                    info!("🚀 Okno Debounce upłynęło bez nowych commitów. Rozpoczynanie analizy: {}", key_str);
+                    info!("🚀 Debounce window elapsed with no new commits. Starting analysis: {}", key_str);
                     processor(job_clone, token.clone()).await;
 
-                    // Posprzątaj po zakończeniu
+                    // Clean up once finished
                     let mut jobs = active_map.write().await;
                     jobs.remove(&job_key);
                 }
                 _ = token.cancelled() => {
-                    warn!("🛑 Zadanie {} anulowane w trakcie okna debounce (nadszedł nowszy push)!", key_str);
+                    warn!("🛑 Job {} cancelled during the debounce window (a newer push arrived)!", key_str);
                 }
             }
         });
@@ -133,7 +133,7 @@ mod tests {
 
     #[tokio::test]
     async fn test_queue_debounce_and_preemption() {
-        let queue = QueueManager::new(1); // 1 sekunda debounce na potrzeby testu
+        let queue = QueueManager::new(1); // 1 second debounce for the test
         let job1 = PrJob {
             key: PrJobKey {
                 owner: "acme".to_string(),
@@ -170,7 +170,7 @@ mod tests {
             .await
             .unwrap();
 
-        // Symulacja szybkiego force-pusha po 200ms
+        // Simulate a quick force-push after 200ms
         tokio::time::sleep(Duration::from_millis(200)).await;
 
         let processed2 = Arc::new(std::sync::atomic::AtomicBool::new(false));
@@ -183,10 +183,10 @@ mod tests {
             .await
             .unwrap();
 
-        // Czekamy na upłynięcie okna debounce (1 sekunda + margines)
+        // Wait for the debounce window to elapse (1 second + margin)
         tokio::time::sleep(Duration::from_millis(1500)).await;
 
-        // Pierwszy commit został wywłaszczony i anulowany, drugi został wykonany
+        // The first commit was preempted and cancelled, the second one was processed
         assert!(!processed1.load(std::sync::atomic::Ordering::Relaxed));
         assert!(processed2.load(std::sync::atomic::Ordering::Relaxed));
     }

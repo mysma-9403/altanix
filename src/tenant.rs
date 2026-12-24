@@ -6,7 +6,7 @@ use std::sync::Arc;
 use tokio::sync::RwLock;
 use uuid::Uuid;
 
-/// Znormalizowany adres e-mail (zapobiega oszustwom z aliasami i wielokrotnym braniem triala)
+/// Normalizes an e-mail address (prevents alias tricks and repeated trial sign-ups)
 pub fn normalize_email(email: &str) -> Result<String, &'static str> {
     let email = email.trim().to_lowercase();
     let parts: Vec<&str> = email.split('@').collect();
@@ -15,13 +15,13 @@ pub fn normalize_email(email: &str) -> Result<String, &'static str> {
     }
     let (mut local, mut domain) = (parts[0].to_string(), parts[1].to_string());
 
-    // 1. Usuń subaddressing po '+' (np. 'jan.kowalski+trial14@gmail.com' -> 'jan.kowalski')
+    // 1. Strip '+' subaddressing (e.g. 'jan.kowalski+trial14@gmail.com' -> 'jan.kowalski')
     if let Some(idx) = local.find('+') {
         local = local[..idx].to_string();
     }
 
-    // 2. Unifikacja domen Google (googlemail.com -> gmail.com) oraz ignorowanie kropek
-    // W serwisie Gmail 'j.a.n.k.o.w.a.l.s.k.i' oraz 'jankowalski' to DOKŁADNIE to samo konto pocztowe.
+    // 2. Unify Google domains (googlemail.com -> gmail.com) and ignore dots
+    // In Gmail, 'j.a.n.k.o.w.a.l.s.k.i' and 'jankowalski' are EXACTLY the same mailbox.
     if domain == "googlemail.com" {
         domain = "gmail.com".to_string();
     }
@@ -29,7 +29,7 @@ pub fn normalize_email(email: &str) -> Result<String, &'static str> {
         local = local.replace('.', "");
     }
 
-    // 3. Blokada domen tymczasowych i jednorazowych (disposable / burner emails)
+    // 3. Block temporary and disposable domains (disposable / burner emails)
     const BLOCKED_DOMAINS: &[&str] = &[
         "tempmail.com",
         "10minutemail.com",
@@ -100,7 +100,7 @@ pub fn normalize_email(email: &str) -> Result<String, &'static str> {
     Ok(format!("{}@{}", local, domain))
 }
 
-/// Waliduje nazwę organizacji przed linkami i treścią spamową z automatycznych botów
+/// Validates the organization name against links and spam content submitted by automated bots
 pub fn validate_organization_name(org_name: &str) -> Result<(), &'static str> {
     let trimmed = org_name.trim();
     if trimmed.is_empty() {
@@ -161,7 +161,7 @@ pub fn validate_organization_name(org_name: &str) -> Result<(), &'static str> {
     Ok(())
 }
 
-/// Bezpieczne hashowanie hasła z solą (SHA-256)
+/// Salted password hashing (SHA-256)
 pub fn hash_password(password: &str, salt: &str) -> String {
     let mut hasher = Sha256::new();
     hasher.update(format!("{}:{}", salt, password).as_bytes());
@@ -171,19 +171,19 @@ pub fn hash_password(password: &str, salt: &str) -> String {
 #[derive(Debug, Clone, Copy, Serialize, Deserialize, PartialEq, Eq)]
 #[serde(rename_all = "SCREAMING_SNAKE_CASE")]
 pub enum TenantPlan {
-    Starter,    // Starter OSS ($10/miesiąc)
-    Team,       // Pro Team ($20/dewelopera/mies.)
-    Enterprise, // Enterprise Deep AI ($50/dewelopera/mies.)
+    Starter,    // Starter OSS ($10/month)
+    Team,       // Pro Team ($20/developer/month)
+    Enterprise, // Enterprise Deep AI ($50/developer/month)
     #[serde(alias = "OPEN_SOURCE_FREE")]
-    OpenSourceFree, // Alias kompatybilności wstecznej
+    OpenSourceFree, // Backward-compatibility alias
 }
 
 impl TenantPlan {
     pub fn display_name(&self) -> &'static str {
         match self {
-            TenantPlan::Starter | TenantPlan::OpenSourceFree => "Starter OSS ($10/miesiąc)",
-            TenantPlan::Team => "Pro Team ($20/dewelopera/mies.)",
-            TenantPlan::Enterprise => "Enterprise Deep AI ($50/dewelopera/mies.)",
+            TenantPlan::Starter | TenantPlan::OpenSourceFree => "Starter OSS ($10/month)",
+            TenantPlan::Team => "Pro Team ($20/developer/month)",
+            TenantPlan::Enterprise => "Enterprise Deep AI ($50/developer/month)",
         }
     }
 
@@ -206,7 +206,7 @@ impl TenantPlan {
     }
 }
 
-/// Konto użytkownika zarejestrowane w systemie SaaS
+/// User account registered in the SaaS system
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct UserAccount {
     pub id: String,
@@ -224,7 +224,7 @@ pub struct UserAccount {
     pub lifetime: bool,
 }
 
-/// Trwały rejestr przyznanych okresów próbnych (Anti-Abuse Ledger)
+/// Persistent ledger of granted trial periods (Anti-Abuse Ledger)
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct TrialLedgerRecord {
     pub canonical_email: String,
@@ -236,47 +236,47 @@ pub struct TrialLedgerRecord {
     pub expires_at: chrono::DateTime<chrono::Utc>,
 }
 
-/// Konfiguracja klienta (Tenant) wspierająca model BYOK (Bring Your Own Key)
+/// Tenant configuration supporting the BYOK (Bring Your Own Key) model
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct TenantConfig {
-    /// Globalnie unikalny, bezpieczny identyfikator UUID v4 (chroni przed atakami IDOR i zgadywaniem ID)
+    /// Globally unique, secure UUID v4 identifier (protects against IDOR attacks and ID guessing)
     pub tenant_id: String,
     pub name: String,
     pub plan: TenantPlan,
-    /// Własny klucz klienta do Google Gemini (BYOK)
+    /// Customer's own Google Gemini key (BYOK)
     #[serde(skip_serializing_if = "Option::is_none")]
     pub gemini_api_key: Option<String>,
-    /// Własny klucz klienta do OpenAI (BYOK)
+    /// Customer's own OpenAI key (BYOK)
     #[serde(skip_serializing_if = "Option::is_none")]
     pub openai_api_key: Option<String>,
-    /// Własny token dostępowy do GitHuba (jeśli inny niż token domyślny aplikacji)
+    /// Custom GitHub access token (if different from the app's default token)
     #[serde(skip_serializing_if = "Option::is_none")]
     pub custom_github_token: Option<String>,
-    /// Własne reguły bezpieczeństwa i compliance specyficzne dla organizacji
+    /// Organization-specific custom security and compliance rules
     #[serde(default)]
     pub custom_security_rules: Vec<String>,
-    /// Minimalny próg pewności zgłoszenia komentarza (domyślnie 0.80)
+    /// Minimum confidence threshold for posting a comment (default 0.85)
     #[serde(default = "default_min_confidence")]
     pub min_confidence_score: f64,
-    /// Preferowany język komentarzy i raportów (np. "en", "pl", "de", "es", "fr", "auto", domyślnie "en")
+    /// Preferred language for comments and reports (e.g. "en", "pl", "de", "es", "fr", "auto"; default "en")
     #[serde(default = "default_language")]
     pub language: String,
-    /// Data rejestracji organizacji (do obsługi 14-dniowego darmowego triala)
+    /// Organization registration date (used for the 14-day free trial)
     #[serde(default = "chrono::Utc::now")]
     pub created_at: chrono::DateTime<chrono::Utc>,
-    /// Powiązany adres e-mail właściciela konta
+    /// E-mail address of the account owner
     #[serde(skip_serializing_if = "Option::is_none")]
     pub user_email: Option<String>,
-    /// Znormalizowany adres e-mail (anty-abuse)
+    /// Normalized e-mail address (anti-abuse)
     #[serde(skip_serializing_if = "Option::is_none")]
     pub canonical_email: Option<String>,
-    /// Czy 14-dniowy trial został już wykorzystany lub wygasł
+    /// Whether the 14-day trial has already been used or has expired
     #[serde(default)]
     pub trial_used: bool,
-    /// Czy bezpłatny 14-dniowy trial został przyznany dla tego konta
+    /// Whether the free 14-day trial was granted to this account
     #[serde(default = "default_true")]
     pub trial_granted: bool,
-    /// Czy konto posiada dożywotnią, bezterminową licencję (np. Founder / Lifetime Enterprise)
+    /// Whether the account holds a perpetual lifetime license (e.g. Founder / Lifetime Enterprise)
     #[serde(default)]
     pub lifetime: bool,
 }
@@ -294,7 +294,7 @@ fn default_min_confidence() -> f64 {
 }
 
 impl TenantConfig {
-    /// Oblicza liczbę dni pozostałych w 14-dniowym okresie próbnym
+    /// Computes the number of days left in the 14-day trial period
     pub fn trial_days_left(&self) -> i64 {
         if !self.trial_granted || self.trial_used {
             return 0;
@@ -309,7 +309,7 @@ impl TenantConfig {
         self.trial_granted && !self.trial_used && self.trial_days_left() > 0
     }
 
-    /// Generuje precyzyjną dyrektywę językową dla modeli LLM
+    /// Builds a precise language directive for LLM models
     #[allow(dead_code)]
     pub fn get_language_directive(&self) -> &'static str {
         Self::resolve_language_directive(&self.language)
@@ -320,24 +320,24 @@ impl TenantConfig {
     }
 }
 
-/// Skarbiec i menedżer konfiguracji organizacji oraz kont użytkowników (Tenant Store)
+/// Vault and configuration manager for organizations and user accounts (Tenant Store)
 #[derive(Clone)]
 pub struct TenantStore {
-    // Mapa powiązań: installation_id -> UUID
+    // Mapping: installation_id -> UUID
     installation_to_uuid: Arc<RwLock<HashMap<u64, Uuid>>>,
-    // Mapa: UUID -> TenantConfig
+    // Map: UUID -> TenantConfig
     tenants: Arc<RwLock<HashMap<Uuid, TenantConfig>>>,
-    // Domyślny klucz globalny platformy (dla klientów korzystających z pakietu SaaS bez BYOK)
+    // Platform-wide default key (for SaaS customers not using BYOK)
     default_gemini_key: Option<String>,
-    // Rejestr użytkowników: canonical_email -> UserAccount
+    // User registry: canonical_email -> UserAccount
     users_by_email: Arc<RwLock<HashMap<String, UserAccount>>>,
-    // Rejestr użytkowników: user_id -> canonical_email
+    // User registry: user_id -> canonical_email
     users_by_id: Arc<RwLock<HashMap<String, String>>>,
-    // Globalny rejestr wykorzystanych trialów: canonical_email -> TrialLedgerRecord
+    // Global ledger of used trials: canonical_email -> TrialLedgerRecord
     trial_records: Arc<RwLock<HashMap<String, TrialLedgerRecord>>>,
-    // Aktywne tokeny sesyjne: session_token -> user_id
+    // Active session tokens: session_token -> user_id
     sessions: Arc<RwLock<HashMap<String, String>>>,
-    // Ścieżka do pliku persystencji
+    // Path to the persistence file
     storage_path: Option<String>,
 }
 
@@ -373,7 +373,7 @@ impl TenantStore {
             storage_path,
         };
 
-        // Wczytaj zrzut z dysku jeśli istnieje
+        // Load the snapshot from disk if it exists
         if let Some(ref path) = store.storage_path {
             store.load_from_disk_sync(path);
         }
@@ -386,34 +386,34 @@ impl TenantStore {
         if !path.exists() {
             return;
         }
-        if let Ok(content) = std::fs::read_to_string(path) {
-            if let Ok(snapshot) = serde_json::from_str::<PersistentStoreSnapshot>(&content) {
-                // Załaduj do struktur synchronicznie podczas inicjalizacji
-                if let Ok(mut tenants_map) = self.tenants.try_write() {
-                    for t in snapshot.tenants {
-                        if let Ok(uuid) = Uuid::parse_str(&t.tenant_id) {
-                            tenants_map.insert(uuid, t);
-                        }
+        if let Ok(content) = std::fs::read_to_string(path)
+            && let Ok(snapshot) = serde_json::from_str::<PersistentStoreSnapshot>(&content)
+        {
+            // Populate the structures synchronously during initialization
+            if let Ok(mut tenants_map) = self.tenants.try_write() {
+                for t in snapshot.tenants {
+                    if let Ok(uuid) = Uuid::parse_str(&t.tenant_id) {
+                        tenants_map.insert(uuid, t);
                     }
                 }
-                if let Ok(mut users_email) = self.users_by_email.try_write() {
-                    if let Ok(mut users_id) = self.users_by_id.try_write() {
-                        for u in snapshot.users {
-                            users_id.insert(u.id.clone(), u.canonical_email.clone());
-                            users_email.insert(u.canonical_email.clone(), u);
-                        }
-                    }
+            }
+            if let Ok(mut users_email) = self.users_by_email.try_write()
+                && let Ok(mut users_id) = self.users_by_id.try_write()
+            {
+                for u in snapshot.users {
+                    users_id.insert(u.id.clone(), u.canonical_email.clone());
+                    users_email.insert(u.canonical_email.clone(), u);
                 }
-                if let Ok(mut trials) = self.trial_records.try_write() {
-                    for tr in snapshot.trials {
-                        trials.insert(tr.canonical_email.clone(), tr);
-                    }
+            }
+            if let Ok(mut trials) = self.trial_records.try_write() {
+                for tr in snapshot.trials {
+                    trials.insert(tr.canonical_email.clone(), tr);
                 }
-                if let Ok(mut inst_map) = self.installation_to_uuid.try_write() {
-                    for (id, uuid_str) in snapshot.installations {
-                        if let Ok(uuid) = Uuid::parse_str(&uuid_str) {
-                            inst_map.insert(id, uuid);
-                        }
+            }
+            if let Ok(mut inst_map) = self.installation_to_uuid.try_write() {
+                for (id, uuid_str) in snapshot.installations {
+                    if let Ok(uuid) = Uuid::parse_str(&uuid_str) {
+                        inst_map.insert(id, uuid);
                     }
                 }
             }
@@ -458,7 +458,7 @@ impl TenantStore {
         }
     }
 
-    /// Rejestracja nowego użytkownika z zabezpieczeniem Anti-Abuse przed wyłudzaniem triala
+    /// Registers a new user with anti-abuse protection against trial farming
     pub async fn register_user(
         &self,
         email: &str,
@@ -466,7 +466,7 @@ impl TenantStore {
         organization_name: &str,
         plan: TenantPlan,
     ) -> Result<(UserAccount, TenantConfig, bool, String), String> {
-        // 1. Walidacja formatu i normalizacja adresu e-mail (usunięcie kropki z gmaila, usunięcie aliasów +)
+        // 1. Validate the format and normalize the e-mail address (strip Gmail dots and '+' aliases)
         let canonical = normalize_email(email)?;
         let original_email = email.trim().to_string();
 
@@ -482,7 +482,7 @@ impl TenantStore {
             org_clean.to_string()
         };
 
-        // 2. Sprawdź, czy konto z tym canonical_email już istnieje
+        // 2. Check whether an account with this canonical_email already exists
         {
             let users = self.users_by_email.read().await;
             if users.contains_key(&canonical) {
@@ -493,39 +493,39 @@ impl TenantStore {
             }
         }
 
-        // 3. Sprawdź Anti-Abuse: Czy ten canonical_email brał już 14-dniowy trial?
+        // 3. Anti-abuse check: has this canonical_email already taken the 14-day trial?
         let (trial_granted, trial_used, message) = {
             let trials = self.trial_records.read().await;
             if let Some(prev) = trials.get(&canonical) {
-                // ADRES WYKORZYSTAŁ JUŻ 14-DNIOWY TRIAL!
+                // THIS ADDRESS HAS ALREADY USED THE 14-DAY TRIAL!
                 (
                     false,
                     true,
                     format!(
-                        "Uwaga: Adres e-mail {} (lub powiązany alias) wykorzystał już bezpłatny 14-dniowy okres próbny (z dnia {}). Konto utworzone w trybie płatnym — aby uruchomić audyt, wymagana jest subskrypcja planu {}.",
+                        "Note: the e-mail address {} (or a linked alias) has already used the free 14-day trial (on {}). The account was created in paid mode — a subscription to the {} plan is required to run audits.",
                         original_email,
                         prev.trial_started_at.format("%d.%m.%Y"),
                         plan.display_name()
                     ),
                 )
             } else {
-                // PIERWSZA REJESTRACJA TEGO ADRESU: Przyznajemy jednorazowy 14-dniowy trial
+                // FIRST REGISTRATION OF THIS ADDRESS: grant the one-time 14-day trial
                 (
                     true,
                     false,
                     format!(
-                        "Konto utworzone pomyślnie! Przyznano jednorazowy 14-dniowy bezpłatny okres próbny dla planu {}.",
+                        "Account created successfully! A one-time free 14-day trial has been granted for the {} plan.",
                         plan.display_name()
                     ),
                 )
             }
         };
 
-        // 4. Utwórz Tenant UUID
+        // 4. Create the tenant UUID
         let tenant_uuid = Uuid::new_v4();
         let tenant_id_str = tenant_uuid.to_string();
 
-        // 5. Utwórz TenantConfig
+        // 5. Create the TenantConfig
         let tenant_config = TenantConfig {
             tenant_id: tenant_id_str.clone(),
             name: org_name.clone(),
@@ -544,7 +544,7 @@ impl TenantStore {
             lifetime: false,
         };
 
-        // 6. Zahashuj hasło z unikalną kryptograficzną solą
+        // 6. Hash the password with a unique cryptographic salt
         let salt = Uuid::new_v4().to_string();
         let password_hash = hash_password(password, &salt);
         let user_id = Uuid::new_v4().to_string();
@@ -564,7 +564,7 @@ impl TenantStore {
             lifetime: false,
         };
 
-        // 7. Zapisz w rejestrach
+        // 7. Store in the registries
         {
             let mut tenants_map = self.tenants.write().await;
             tenants_map.insert(tenant_uuid, tenant_config.clone());
@@ -576,7 +576,7 @@ impl TenantStore {
             users_id_map.insert(user_id.clone(), canonical.clone());
         }
 
-        // 8. Jeśli trial został przyznany, odnotuj w trwałym TrialLedger (aby nikt nie mógł go zresetować za 14 dni!)
+        // 8. If a trial was granted, record it in the persistent TrialLedger (so nobody can reset it after 14 days!)
         if trial_granted {
             let mut trials_map = self.trial_records.write().await;
             trials_map.insert(
@@ -598,7 +598,7 @@ impl TenantStore {
         Ok((user, tenant_config, trial_granted, message))
     }
 
-    /// Uwierzytelnienie użytkownika (logowanie)
+    /// Authenticates a user (login)
     pub async fn authenticate_user(
         &self,
         email: &str,
@@ -629,7 +629,7 @@ impl TenantStore {
         Ok((user, tenant))
     }
 
-    /// Tworzy aktywną sesję zalogowanego użytkownika
+    /// Creates an active session for a logged-in user
     pub async fn create_session(&self, user_id: &str) -> String {
         let token = Uuid::new_v4().to_string();
         let mut sessions = self.sessions.write().await;
@@ -637,7 +637,7 @@ impl TenantStore {
         token
     }
 
-    /// Pobiera użytkownika po tokenie sesji
+    /// Looks up a user by session token
     pub async fn get_user_by_session(&self, token: &str) -> Option<UserAccount> {
         let user_id = {
             let sessions = self.sessions.read().await;
@@ -651,7 +651,7 @@ impl TenantStore {
         users.get(&canonical).cloned()
     }
 
-    /// Sprawdza czy dany email (lub alias) wykorzystał już kiedykolwiek trial
+    /// Checks whether the given e-mail (or any alias of it) has ever used a trial
     #[allow(dead_code)]
     pub async fn has_email_used_trial(&self, email: &str) -> bool {
         if let Ok(canonical) = normalize_email(email) {
@@ -662,7 +662,7 @@ impl TenantStore {
         }
     }
 
-    /// Pobiera istniejącego klienta lub tworzy nowy rekord z kryptograficznym UUID v4 dla instalacji GitHub App
+    /// Returns the existing tenant or creates a new record with a cryptographic UUID v4 for the GitHub App installation
     pub async fn get_or_create_tenant(&self, installation_id: u64) -> TenantConfig {
         {
             let map_inst = self.installation_to_uuid.read().await;
@@ -674,7 +674,7 @@ impl TenantStore {
             }
         }
 
-        // Jeśli nie istnieje, utwórz nowy z losowym kryptograficznym UUID v4
+        // If it does not exist, create a new one with a random cryptographic UUID v4
         let new_uuid = Uuid::new_v4();
         let new_config = TenantConfig {
             tenant_id: new_uuid.to_string(),
@@ -706,19 +706,19 @@ impl TenantStore {
         new_config
     }
 
-    /// Alias zgodności dla get_or_create_tenant
+    /// Compatibility alias for get_or_create_tenant
     pub async fn get_tenant(&self, installation_id: u64) -> TenantConfig {
         self.get_or_create_tenant(installation_id).await
     }
 
-    /// Pobiera konfigurację klienta bezpośrednio po jego unikalnym UUID
+    /// Fetches a tenant configuration directly by its unique UUID
     pub async fn get_tenant_by_uuid(&self, uuid_str: &str) -> Option<TenantConfig> {
         let uuid = Uuid::parse_str(uuid_str).ok()?;
         let map_tenants = self.tenants.read().await;
         map_tenants.get(&uuid).cloned()
     }
 
-    /// Pobiera konfigurację klienta na podstawie tokenu API Altanix (np. alt_live_uuid lub czystego UUID)
+    /// Fetches a tenant configuration by Altanix API token (e.g. `alt_live_<uuid>` or a bare UUID)
     pub async fn get_tenant_by_token(&self, token: &str) -> Option<TenantConfig> {
         let clean = token
             .trim()
@@ -727,7 +727,7 @@ impl TenantStore {
         self.get_tenant_by_uuid(clean).await
     }
 
-    /// Rejestruje lub aktualizuje konfigurację klienta podając instalację
+    /// Registers or updates a tenant configuration for the given installation
     pub async fn register_tenant(&self, installation_id: u64, mut config: TenantConfig) {
         let mut map_inst = self.installation_to_uuid.write().await;
         let mut map_tenants = self.tenants.write().await;
@@ -756,13 +756,13 @@ impl TenantStore {
         self.save_to_disk().await;
     }
 
-    /// Aktualizuje konfigurację klienta bezpośrednio po UUID (zachowując plan subskrypcji chroniony przed eskalacją uprawnień)
+    /// Updates a tenant configuration directly by UUID (preserving the subscription plan, which is protected against privilege escalation)
     pub async fn update_tenant_by_uuid(
         &self,
         uuid_str: &str,
         mut config: TenantConfig,
     ) -> Result<TenantConfig, &'static str> {
-        let uuid = Uuid::parse_str(uuid_str).map_err(|_| "Niepoprawny format UUID klienta")?;
+        let uuid = Uuid::parse_str(uuid_str).map_err(|_| "Invalid tenant UUID format")?;
         config.tenant_id = uuid.to_string();
         let mut map_tenants = self.tenants.write().await;
         if let Some(existing) = map_tenants.get(&uuid) {
@@ -774,7 +774,7 @@ impl TenantStore {
             config.trial_granted = existing.trial_granted;
             config.lifetime = existing.lifetime;
         } else {
-            return Err("Nie znaleziono organizacji o podanym identyfikatorze UUID");
+            return Err("No organization found for the given UUID");
         }
         map_tenants.insert(uuid, config.clone());
         drop(map_tenants);
@@ -782,7 +782,7 @@ impl TenantStore {
         Ok(config)
     }
 
-    /// Rozwiązuje klucz API do LLM z uwzględnieniem BYOK dla danego installation_id
+    /// Resolves the LLM API key for the given installation_id, honouring BYOK
     pub async fn resolve_gemini_key(&self, installation_id: u64) -> Option<String> {
         let tenant = self.get_or_create_tenant(installation_id).await;
         if let Some(byok_key) = tenant.gemini_api_key {
@@ -791,7 +791,7 @@ impl TenantStore {
         self.default_gemini_key.clone()
     }
 
-    /// Aktywuje lub podnosi płatną subskrypcję klienta po pomyślnej płatności w Stripe
+    /// Activates or upgrades a tenant's paid subscription after a successful Stripe payment
     pub async fn upgrade_tenant_subscription(&self, identifier: &str, plan: TenantPlan) -> bool {
         let clean = identifier
             .trim()
@@ -799,18 +799,18 @@ impl TenantStore {
             .trim_start_matches("alt_test_");
         let mut map_tenants = self.tenants.write().await;
 
-        // 1. Sprawdź bezpośrednio po UUID
-        if let Ok(uuid) = Uuid::parse_str(clean) {
-            if let Some(tenant) = map_tenants.get_mut(&uuid) {
-                tenant.plan = plan;
-                tenant.trial_granted = true;
-                drop(map_tenants);
-                self.save_to_disk().await;
-                return true;
-            }
+        // 1. Look up directly by UUID
+        if let Ok(uuid) = Uuid::parse_str(clean)
+            && let Some(tenant) = map_tenants.get_mut(&uuid)
+        {
+            tenant.plan = plan;
+            tenant.trial_granted = true;
+            drop(map_tenants);
+            self.save_to_disk().await;
+            return true;
         }
 
-        // 2. Jeśli nie UUID, sprawdź po adresie e-mail użytkownika
+        // 2. If not a UUID, look up by the user's e-mail address
         let clean_lower = clean.to_lowercase();
         for tenant in map_tenants.values_mut() {
             if tenant.user_email.as_deref().map(|e| e.to_lowercase()) == Some(clean_lower.clone())
@@ -835,31 +835,31 @@ mod tests {
 
     #[test]
     fn test_email_normalization_and_alias_stripping() {
-        // Zwykły e-mail
+        // Plain e-mail
         assert_eq!(
             normalize_email("User@Example.COM").unwrap(),
             "user@example.com"
         );
 
-        // Alias po '+'
+        // '+' alias
         assert_eq!(
             normalize_email("jan.kowalski+test14@firma.pl").unwrap(),
             "jan.kowalski@firma.pl"
         );
 
-        // Gmail z kropkami i plusem
+        // Gmail with dots and a plus alias
         assert_eq!(
             normalize_email("J.a.n.K.o.w.a.l.s.k.i+trial@gmail.com").unwrap(),
             "jankowalski@gmail.com"
         );
 
-        // Googlemail zamieniane na gmail.com bez kropek
+        // Googlemail is mapped to gmail.com with dots removed
         assert_eq!(
             normalize_email("jankowalski@googlemail.com").unwrap(),
             "jankowalski@gmail.com"
         );
 
-        // Błędny format
+        // Invalid format
         assert!(normalize_email("nie-ma-malpy").is_err());
         assert!(normalize_email("@brak-loginu.pl").is_err());
     }
@@ -876,7 +876,7 @@ mod tests {
     async fn test_prevent_trial_abuse_on_email_alias() {
         let store = TenantStore::new_with_storage(None, None);
 
-        // 1. Pierwsza rejestracja: jan.kowalski@gmail.com na plan Starter
+        // 1. First registration: jan.kowalski@gmail.com on the Starter plan
         let res1 = store
             .register_user(
                 "jan.kowalski@gmail.com",
@@ -894,7 +894,7 @@ mod tests {
         assert!(tenant1.is_trial_active());
         assert_eq!(tenant1.trial_days_left(), 14);
 
-        // 2. Próba rejestracji na ten sam e-mail -> błąd, konto już istnieje
+        // 2. Registering the same e-mail again -> error, account already exists
         let res_dup = store
             .register_user(
                 "jan.kowalski@gmail.com",
@@ -905,16 +905,16 @@ mod tests {
             .await;
         assert!(res_dup.is_err());
 
-        // 3. Próba cwaniactwa: rejestracja z kropkami i aliasem '+nowytrial'
+        // 3. Gaming attempt: registration with dots and a '+nowytrial' alias
         // 'j.a.n.k.o.w.a.l.s.k.i+nowytrial@gmail.com'
-        // System musi wykryć, że to ten sam znormalizowany adres 'jankowalski@gmail.com'!
+        // The system must detect that this is the same normalized address 'jankowalski@gmail.com'!
         assert!(
             store
                 .has_email_used_trial("j.a.n.k.o.w.a.l.s.k.i+nowytrial@gmail.com")
                 .await
         );
 
-        // Uwierzytelnienie logowania
+        // Login authentication
         let auth_res = store
             .authenticate_user("jan.kowalski@gmail.com", "SuperHaslo123!")
             .await;
@@ -978,7 +978,7 @@ mod tests {
         assert_eq!(after_update.trial_days_left(), 14);
         assert!(after_update.is_trial_active());
 
-        // Test podniesienia planu przez Stripe
+        // Plan upgrade via Stripe
         let upgraded = store
             .upgrade_tenant_subscription(&tenant.tenant_id, TenantPlan::Team)
             .await;
@@ -991,7 +991,7 @@ mod tests {
     #[tokio::test]
     async fn test_lifetime_enterprise_preserved_across_config_update() {
         let store = TenantStore::new(None);
-        // 1. Wsteczna kompatybilność: JSON bez pola `lifetime` powinien mieć `lifetime == false`
+        // 1. Backward compatibility: JSON without a `lifetime` field should yield `lifetime == false`
         let legacy_json = r#"{
             "tenant_id": "11111111-1111-1111-1111-111111111111",
             "name": "Legacy Org",
@@ -1004,7 +1004,7 @@ mod tests {
             serde_json::from_str(legacy_json).expect("Should deserialize legacy JSON");
         assert!(!legacy_cfg.lifetime);
 
-        // 2. Deserializacja konta z lifetime: true i plan: ENTERPRISE
+        // 2. Deserialize an account with lifetime: true and plan: ENTERPRISE
         let lifetime_json = r#"{
             "tenant_id": "22222222-2222-2222-2222-222222222222",
             "name": "Founder Enterprise",
@@ -1019,14 +1019,14 @@ mod tests {
         assert!(lifetime_cfg.lifetime);
         assert_eq!(lifetime_cfg.plan, TenantPlan::Enterprise);
 
-        // 3. Zapis przez update_tenant_by_uuid nie może skasować `lifetime`
+        // 3. Saving via update_tenant_by_uuid must not clear `lifetime`
         store.register_tenant(99901, lifetime_cfg.clone()).await;
         let mut edited = store
             .get_tenant_by_uuid(&lifetime_cfg.tenant_id)
             .await
             .unwrap();
         edited.name = "Founder Enterprise Updated".to_string();
-        edited.lifetime = false; // próba nadpisania przez formularz
+        edited.lifetime = false; // attempted override via the form
         let saved = store
             .update_tenant_by_uuid(&lifetime_cfg.tenant_id, edited)
             .await

@@ -1,21 +1,21 @@
-# Model Zagrożeń i Architektura Izolacji Wykonawczej (Analysis Runner Threat Model)
+# Threat Model and Execution Isolation Architecture (Analysis Runner Threat Model)
 
-**Status:** Zatwierdzony (Phase 2 — Verified Changes Engine)  
-**Komponenty:** Control Plane (`src/server.rs`, `src/orchestrator.rs`), Ephemeral Analysis Runner (`src/autonomous_fix.rs`), Artifact & Evidence Store (`src/proof_finding.rs`)
+**Status:** Approved (Phase 2 — Verified Changes Engine)  
+**Components:** Control Plane (`src/server.rs`, `src/orchestrator.rs`), Ephemeral Analysis Runner (`src/autonomous_fix.rs`), Artifact & Evidence Store (`src/proof_finding.rs`)
 
 ---
 
-## 1. Kontekst Architektoniczny i Granica Zaufania (Trust Boundary)
+## 1. Architectural Context and Trust Boundary
 
-System Altanix przetwarza niezaufany kod źródłowy pochodzący z zewnętrznych repozytoriów oraz otwartych Pull Requestów (w tym PR-ów z forków). Zgodnie ze specyfikacją docelowej architektury:
+Altanix processes untrusted source code coming from external repositories and open pull requests (including PRs from forks). In line with the target architecture specification:
 
-> **Zasada Nadrzędna:** Proces serwera API (**Control Plane**) **nigdy** nie wykonuje bezpośrednio analizowanego kodu, skryptów budowania, makr kompilatora ani testów jednostkowych z repozytorium klienta. Wszelka analiza dynamiczna, kompilacja i weryfikacja łatek (`IsolatedVerificationRunner`) odbywa się poza procesem API — w izolowanym, efemerycznym środowisku wykonawczym (**Ephemeral Sandboxed Runner**).
+> **Overriding principle:** The API server process (**Control Plane**) **never** directly executes the analyzed code, build scripts, compiler macros or unit tests from the customer's repository. All dynamic analysis, compilation and patch verification (`IsolatedVerificationRunner`) happens outside the API process — in an isolated, ephemeral execution environment (**Ephemeral Sandboxed Runner**).
 
 ```mermaid
 flowchart LR
-    PR["Niezaufany Pull Request / Diff"] --> CP["Control Plane (API / Orchestrator)"]
+    PR["Untrusted Pull Request / Diff"] --> CP["Control Plane (API / Orchestrator)"]
     CP -->|"Job Spec + Read-Only Snapshot"| SB["Ephemeral Sandboxed Runner"]
-    subgraph Sandbox["Granica Izolacji (MicroVM / Container Sandbox)"]
+    subgraph Sandbox["Isolation Boundary (MicroVM / Container Sandbox)"]
         SB -->|"Egress Blocked / No Secrets"| VER["IsolatedVerificationRunner"]
         VER -->|"Redacted Logs + Deterministic Status"| REC["FixVerificationReceipt"]
     end
@@ -24,63 +24,63 @@ flowchart LR
 
 ---
 
-## 2. Identyfikacja Zagrożeń (STRIDE) i Mechanizmy Obronne
+## 2. Threat Identification (STRIDE) and Defense Mechanisms
 
-| ID | Kategoria Zagrożenia | Wektor Ataku | Mechanizm Mitygacji w Altanix (`RunnerSandboxPolicy`) |
+| ID | Threat Category | Attack Vector | Mitigation in Altanix (`RunnerSandboxPolicy`) |
 | :--- | :--- | :--- | :--- |
-| **TM-01** | **Remote Code Execution (RCE) w procesie API** | Złośliwy PR zawiera spreparowany `build.rs`, makro proceduralne lub test jednostkowy wykonujący kod podczas analizy. | Całkowita separacja Control Plane od Analysis Runnera. Analiza statyczna w API operuje wyłącznie na drzewach składniowych / grafach bez wywoływania kompilatora na hoście API. |
-| **TM-02** | **Eksfiltracja Sekretów i Tokenów (Credential Theft)** | Kod testu w PR próbuje odczytać zmienne środowiskowe (`GITHUB_TOKEN`, `GEMINI_API_KEY`, klucze prywatne) i wysłać je na zewnętrzny serwer. | 1. `strip_production_secrets: true` — środowisko runnera jest całkowicie pozbawione sekretów produkcyjnych Control Plane.<br>2. `network_egress_blocked: true` — brak połączenia z internetem w fazie testów.<br>3. `IsolatedVerificationRunner::redact_sensitive_logs` — automatyczna redakcja wzorców tokenów (`ghp_*`, `sk_live_*`, `AKIA*`, `Bearer`, klucze PEM) ze strumieni `stdout`/`stderr`. |
-| **TM-03** | **Wyczerpanie Zasobów / Denial of Service (Fork Bomb / OOM / Infinite Loop)** | PR zawiera nieskończoną pętlę w teście, alokację gigabajtów pamięci lub fork-bombę (`while(1) fork()`). | Twarde limity w `RunnerSandboxPolicy`:<br>- `max_cpu_cores: 2.0`<br>- `max_memory_mb: 2048`<br>- `max_execution_secs: 60` (po przekroczeniu status przechodzi deterministycznie w `VerificationRunStatus::Inconclusive`)<br>- `max_processes: 64` (limit `pids.max` w cgroups) |
-| **TM-04** | **Zatrucie Środowiska Między Tenantami (Cross-Tenant Contamination)** | Złośliwy job zapisuje pliki w współdzielonym katalogu `/tmp` lub modyfikuje cache zależności innego klienta. | `ephemeral_workspace: true` — każdy job otrzymuje świeży, jednorazowy system plików (ephemeral rootfs/tmpfs), niszczony natychmiast po zakończeniu przebiegu. Brak współdzielenia zapisywalnych wolumenów między tenantami. |
-| **TM-05** | **Manipulacja Werdyktem Weryfikacji (LLM Hallucinated Verification)** | Model LLM twierdzi w opisie, że łatka „przeszła testy”, mimo że test nie został uruchomiony lub zakończył się błędem. | Deterministyczna maszyna stanów `VerificationRunStatus` (`not_run`, `inconclusive`, `reproduced`, `not_reproduced`, `regression_tested`) wyznaczana wyłącznie na podstawie kodów wyjścia (`pre_patch_exit_codes` vs `post_patch_exit_codes`) i wielokrotnych powtórzeń wykrywających flaky testy. |
-| **TM-06** | **Nieautoryzowana Modyfikacja Gałęzi (Unapproved Auto-Commit)** | Automatyczna łatka wprowadza subtelną zmianę logiki biznesowej bezpośrednio do gałęzi PR bez wiedzy autora. | `human_approval_required: true` — domyślny tryb bezpieczny publikuje łatkę wyłącznie jako zweryfikowany blok sugestii (`github_suggestion_block`) z podpisem `patch_sha256`, wymagający świadomego zatwierdzenia przez recenzenta. |
+| **TM-01** | **Remote Code Execution (RCE) in the API process** | A malicious PR contains a crafted `build.rs`, a procedural macro or a unit test that executes code during analysis. | Complete separation of the Control Plane from the Analysis Runner. Static analysis in the API operates solely on syntax trees / graphs without invoking the compiler on the API host. |
+| **TM-02** | **Secret and Token Exfiltration (Credential Theft)** | Test code in the PR tries to read environment variables (`GITHUB_TOKEN`, `GEMINI_API_KEY`, private keys) and send them to an external server. | 1. `strip_production_secrets: true` — the runner environment carries none of the Control Plane's production secrets.<br>2. `network_egress_blocked: true` — no internet connectivity during the test phase.<br>3. `IsolatedVerificationRunner::redact_sensitive_logs` — automatic redaction of token patterns (`ghp_*`, `sk_live_*`, `AKIA*`, `Bearer`, PEM keys) from the `stdout`/`stderr` streams. |
+| **TM-03** | **Resource Exhaustion / Denial of Service (Fork Bomb / OOM / Infinite Loop)** | The PR contains an infinite loop in a test, allocates gigabytes of memory or runs a fork bomb (`while(1) fork()`). | Hard limits in `RunnerSandboxPolicy`:<br>- `max_cpu_cores: 2.0`<br>- `max_memory_mb: 2048`<br>- `max_execution_secs: 60` (once exceeded, the status deterministically becomes `VerificationRunStatus::Inconclusive`)<br>- `max_processes: 64` (`pids.max` limit in cgroups) |
+| **TM-04** | **Cross-Tenant Contamination** | A malicious job writes files into a shared `/tmp` directory or modifies another customer's dependency cache. | `ephemeral_workspace: true` — every job receives a fresh, single-use filesystem (ephemeral rootfs/tmpfs) that is destroyed immediately after the run completes. No writable volumes are shared between tenants. |
+| **TM-05** | **Verification Verdict Manipulation (LLM Hallucinated Verification)** | The LLM claims in its description that the patch "passed the tests" even though the test was never run or failed. | The deterministic `VerificationRunStatus` state machine (`not_run`, `inconclusive`, `reproduced`, `not_reproduced`, `regression_tested`) is derived exclusively from exit codes (`pre_patch_exit_codes` vs `post_patch_exit_codes`) and from repeated runs that detect flaky tests. |
+| **TM-06** | **Unauthorized Branch Modification (Unapproved Auto-Commit)** | An automatic patch introduces a subtle business-logic change directly into the PR branch without the author's knowledge. | `human_approval_required: true` — the default safe mode publishes the patch only as a verified suggestion block (`github_suggestion_block`) signed with `patch_sha256`, which requires explicit approval by a reviewer. |
 
 ---
 
-## 3. Polityka Izolacji Tenantów i Workspace'ów
+## 3. Tenant and Workspace Isolation Policy
 
-1. **Jednorazowy Workspace (`ephemeral_workspace: true`):**
-   - Każdy job weryfikacyjny startuje z czystego snapshotu tylko do odczytu oraz prywatnej warstwy zapisywalnej o ograniczonym rozmiarze.
-   - Po wygenerowaniu `FixVerificationReceipt` całe drzewo robocze i procesy potomne są bezwarunkowo usuwane.
-2. **Izolacja Pamięci Podręcznej i Artefaktów:**
-   - Klucze pamięci podręcznej (`diff_cache`), grafy semantyczne (`SemanticCodeGraph`) oraz fakty architektoniczne (`ArchFactStore`) są przestrzeniowane identyfikatorem organizacji/repozytorium (`owner/repo`).
-
----
-
-## 4. Polityka Sieciowa (Network Egress Policy)
-
-- **Domyślna blokada ruchu wychodzącego (`network_egress_blocked: true`):**
-  - W fazie kompilacji i uruchamiania testów regresyjnych runner nie posiada dostępu do sieci zewnętrznej ani sieci wewnętrznej Control Plane (brak dostępu do metadanych chmurowych `169.254.169.254` oraz lokalnych baz danych).
-- **Jawna biała lista (`allowed_hosts`):**
-  - Domyślnie pusta (`[]`). Ewentualne pobieranie zależności odbywa się w oddzielnej fazie przygotowania obrazu przed zamrożeniem sieci, a użycie wildcarda (`*`) przy wyłączonej blokadzie jest odrzucane przez `RunnerSandboxPolicy::validate_security_invariants()`.
+1. **Single-Use Workspace (`ephemeral_workspace: true`):**
+   - Every verification job starts from a clean read-only snapshot plus a private, size-limited writable layer.
+   - Once the `FixVerificationReceipt` has been generated, the whole working tree and all child processes are unconditionally removed.
+2. **Cache and Artifact Isolation:**
+   - Cache keys (`diff_cache`), semantic graphs (`SemanticCodeGraph`) and architectural facts (`ArchFactStore`) are namespaced by the organization/repository identifier (`owner/repo`).
 
 ---
 
-## 5. Limity Zasobów i Obsługa Błędów Negatywnych (Negative Failure Modes)
+## 4. Network Egress Policy
 
-`IsolatedVerificationRunner::evaluate_run` deterministycznie obsługuje wszystkie stany awaryjne:
-
-- **Timeout (`elapsed_secs > max_execution_secs`):** Przerywa wykonanie, ustawia `timed_out: true`, `policy_compliant: false` i klasyfikuje przebieg jako `VerificationRunStatus::Inconclusive`.
-- **Przekroczenie RAM / Procesów (`memory_used_mb > max_memory_mb` lub `spawned_processes > max_processes`):** Odrzuca przebieg jako naruszenie polityki (`policy_compliant: false`, status `Inconclusive`).
-- **Crash / Sygnał (`crashed_or_killed: true`):** Klasyfikuje wynik jako `Inconclusive` z opisem przyczyny w `failure_mode`.
-- **Niestabilne Testy (`flaky_detected: true`):** Jeśli wielokrotne uruchomienie testu przed łatką lub po łatce zwraca niespójne kody wyjścia (np. `[1, 0, 1]`), runner oznacza test jako niestabilny i nadaje status `Inconclusive`, zapobiegając fałszywemu oznaczeniu łatki jako `RegressionTested`.
-- **Nadmiarowe Logi (`log_truncated: true`):** Strumienie wyjściowe przekraczające `max_log_bytes` (domyślnie 4 KiB na pojedynczy bufor dowodowy) są bezpiecznie przycinane na granicy znaków UTF-8 po uprzedniej redakcji sekretów.
+- **Outbound traffic blocked by default (`network_egress_blocked: true`):**
+  - During compilation and regression test execution the runner has no access to the external network or to the Control Plane's internal network (no access to the cloud metadata endpoint `169.254.169.254` or to local databases).
+- **Explicit allowlist (`allowed_hosts`):**
+  - Empty by default (`[]`). Any dependency download happens in a separate image preparation phase before the network is frozen, and a wildcard (`*`) combined with disabled egress blocking is rejected by `RunnerSandboxPolicy::validate_security_invariants()`.
 
 ---
 
-## 6. Runbook Incydentowy (Incident Response Runbook)
+## 5. Resource Limits and Negative Failure Modes
 
-### Scenariusz A: Wykrycie próby połączenia sieciowego z wnętrza Sandbox Runnera
-1. **Objaw:** W `SandboxExecutionResult` pojawia się `policy_compliant: false` oraz `failure_mode: "Network egress blocked by sandbox policy: attempted connection to '...'"`.
-2. **Działanie automatyczne:** Runner natychmiast blokuje połączenie, oznacza weryfikację jako `Inconclusive` i nie wystawia `sandbox_verified: true`.
-3. **Działanie operacyjne:** Zbadaj powiązany commit SHA w PR pod kątem złośliwego kodu w `build.rs`, makrach lub testach; w razie potwierdzenia próby eksfiltracji zablokuj konto/forka w konfiguracji tenanta.
+`IsolatedVerificationRunner::evaluate_run` handles every failure state deterministically:
 
-### Scenariusz B: Powtarzające się przekroczenia limitów CPU/RAM/Timeout (DoS)
-1. **Objaw:** Wzrost odsetka przebiegów ze statusem `Inconclusive` (`timed_out: true` lub `Memory limit exceeded`).
-2. **Działanie automatyczne:** Zadanie jest ubijane po `max_execution_secs` (60 s), a Control Plane zwraca wyłącznie wyniki deterministycznej analizy statycznej (`SyntaxAndDelimiters`, `TargetIssueEliminated`) bez uruchamiania ciężkich testów wykonawczych.
+- **Timeout (`elapsed_secs > max_execution_secs`):** Aborts execution, sets `timed_out: true` and `policy_compliant: false`, and classifies the run as `VerificationRunStatus::Inconclusive`.
+- **RAM / process limit exceeded (`memory_used_mb > max_memory_mb` or `spawned_processes > max_processes`):** Rejects the run as a policy violation (`policy_compliant: false`, status `Inconclusive`).
+- **Crash / signal (`crashed_or_killed: true`):** Classifies the result as `Inconclusive` with the cause described in `failure_mode`.
+- **Flaky tests (`flaky_detected: true`):** If repeated runs of the test before or after the patch return inconsistent exit codes (e.g. `[1, 0, 1]`), the runner marks the test as flaky and assigns the `Inconclusive` status, preventing the patch from being falsely marked as `RegressionTested`.
+- **Oversized logs (`log_truncated: true`):** Output streams exceeding `max_log_bytes` (4 KiB per evidence buffer by default) are safely truncated on a UTF-8 character boundary after secrets have been redacted.
 
-### Scenariusz C: Podejrzenie wycieku tokenu w logach diagnostycznych
-1. **Objaw:** Pojawienie się nowego formatu tokenu zewnętrznego dostawcy nieobjętego dotychczasowym wyrażeniem regularnym.
-2. **Działanie operacyjne:**
-   - Unieważnij (revoke) podejrzany token u dostawcy.
-   - Rozszerz wzorzec `SECRET_REDACTION_RE` w `src/autonomous_fix.rs` oraz dodaj przypadek regresyjny do `test_secret_log_redaction`.
+---
+
+## 6. Incident Response Runbook
+
+### Scenario A: Network connection attempt detected from inside the Sandbox Runner
+1. **Symptom:** `SandboxExecutionResult` contains `policy_compliant: false` and `failure_mode: "Network egress blocked by sandbox policy: attempted connection to '...'"`.
+2. **Automatic action:** The runner immediately blocks the connection, marks the verification as `Inconclusive` and does not issue `sandbox_verified: true`.
+3. **Operational action:** Inspect the related commit SHA in the PR for malicious code in `build.rs`, macros or tests; if an exfiltration attempt is confirmed, block the account/fork in the tenant configuration.
+
+### Scenario B: Repeated CPU/RAM/timeout limit violations (DoS)
+1. **Symptom:** A growing share of runs with the `Inconclusive` status (`timed_out: true` or `Memory limit exceeded`).
+2. **Automatic action:** The job is killed after `max_execution_secs` (60 s), and the Control Plane returns only the results of the deterministic static analysis (`SyntaxAndDelimiters`, `TargetIssueEliminated`) without running the heavy execution tests.
+
+### Scenario C: Suspected token leak in diagnostic logs
+1. **Symptom:** A new token format from an external provider appears that is not covered by the existing regular expression.
+2. **Operational action:**
+   - Revoke the suspicious token at the provider.
+   - Extend the `SECRET_REDACTION_RE` pattern in `src/autonomous_fix.rs` and add a regression case to `test_secret_log_redaction`.

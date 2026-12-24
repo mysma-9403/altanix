@@ -11,7 +11,7 @@ static STRUCT_OR_CLASS_REGEX: LazyLock<Regex> = LazyLock::new(|| {
     Regex::new(r"(?m)^[ \t]*(?:pub\s+)?(?:struct|class|interface|type)\s+([a-zA-Z0-9_]+)").unwrap()
 });
 
-/// Prosty i niezawodny silnik ekstrakcji kontekstu semantycznego (AST Context Extractor)
+/// Simple and reliable semantic context extraction engine (AST Context Extractor)
 pub struct AstEngine;
 
 #[derive(Debug, Clone)]
@@ -24,7 +24,7 @@ pub struct EnrichedContext {
 }
 
 impl AstEngine {
-    /// Rozpoznaje język na podstawie rozszerzenia pliku
+    /// Detects the language from the file extension
     #[allow(dead_code)]
     pub fn detect_language(path: &str) -> &'static str {
         if path.ends_with(".rs") {
@@ -42,12 +42,12 @@ impl AstEngine {
         }
     }
 
-    /// Analizuje diff pliku i wyciąga nazwy zmienionych funkcji, klas i struktur
+    /// Analyzes a file diff and extracts the names of modified functions, classes and structs
     pub fn extract_modified_symbols(file_diff: &FileDiff) -> Vec<String> {
         let mut symbols = HashSet::new();
 
         for hunk in &file_diff.hunks {
-            // 1. Sprawdź nagłówek hunka (często zawiera nazwę funkcji z diffa)
+            // 1. Check the hunk header (it often contains the enclosing function name)
             if !hunk.header_comment.is_empty() {
                 if let Some(caps) = FN_SIGNATURE_REGEX.captures(&hunk.header_comment) {
                     symbols.insert(caps[1].to_string());
@@ -56,7 +56,7 @@ impl AstEngine {
                 }
             }
 
-            // 2. Przeszukaj zmienione i kontekstowe linie
+            // 2. Scan the changed and context lines
             for line in &hunk.lines {
                 if let Some(caps) = FN_SIGNATURE_REGEX.captures(&line.content) {
                     symbols.insert(caps[1].to_string());
@@ -70,8 +70,8 @@ impl AstEngine {
         symbols.into_iter().collect()
     }
 
-    /// Weryfikuje osiągalność (Reachability Check): czy w zmienionym kodzie
-    /// pojawiają się wywołania podatnych funkcji lub pakietów
+    /// Reachability check: whether the changed code
+    /// contains calls to vulnerable functions or packages
     #[allow(dead_code)]
     pub fn check_reachability(code_diff: &str, vulnerable_terms: &[String]) -> Vec<String> {
         let mut matched = Vec::new();
@@ -79,11 +79,11 @@ impl AstEngine {
             if term.len() < 3 {
                 continue;
             }
-            // Sprawdź czy symbol występuje w dodanych liniach (linie z prefiksem '+')
+            // Check whether the symbol appears in added lines (lines prefixed with '+')
             for line in code_diff.lines() {
                 if line.starts_with('+') && line.contains(term) {
                     matched.push(format!(
-                        "Wykryto wywołanie '{}' w linii: {}",
+                        "Detected call to '{}' on line: {}",
                         term,
                         line.trim()
                     ));
@@ -94,9 +94,9 @@ impl AstEngine {
         matched
     }
 
-    /// Analizuje powiązania wywołań w diffie (Call-Site & Lifetime Analysis):
-    /// Wykrywa jak wartości zwracane przez zmodyfikowane funkcje są używane w kolejnych liniach
-    /// (np. czy są pożyczane przez referencję do struktur zerokosztowych, czy przekazywane przez wartość).
+    /// Analyzes call relationships in the diff (Call-Site & Lifetime Analysis):
+    /// detects how values returned by modified functions are used in subsequent lines
+    /// (e.g. whether they are borrowed by reference into zero-copy structures or passed by value).
     pub fn analyze_symbol_relationships(file_diff: &FileDiff) -> Vec<String> {
         let mut relationships = Vec::new();
         let modified_symbols = Self::extract_modified_symbols(file_diff);
@@ -106,7 +106,7 @@ impl AstEngine {
                 let text = line.content.trim();
                 for sym in &modified_symbols {
                     if text.contains(&format!("{} (", sym)) || text.contains(&format!("{}(", sym)) {
-                        // Jeśli linia to przypisanie zmiennej: let [mut ] <var> = <sym>(...);
+                        // If the line is a variable binding: let [mut ] <var> = <sym>(...);
                         let clean_line = text.trim_start_matches('+').trim();
                         if let Some(after_let) = clean_line.strip_prefix("let ") {
                             let var_name = after_let
@@ -121,7 +121,7 @@ impl AstEngine {
                             {
                                 for other_line in &hunk.lines {
                                     let other_text = other_line.content.trim();
-                                    // Sprawdź czy linia zawiera var_name jako osobne słowo (nie fragment innego symbolu)
+                                    // Check whether the line contains var_name as a standalone word (not part of another symbol)
                                     let contains_var = other_text
                                         .split(|c: char| !c.is_alphanumeric() && c != '_')
                                         .any(|t| t == var_name);
@@ -140,12 +140,12 @@ impl AstEngine {
                                             .unwrap_or("");
 
                                         let mode = if is_borrowed {
-                                            "pożyczana przez referencję (Zero-Copy Borrowing `&`)"
+                                            "borrowed by reference (Zero-Copy Borrowing `&`)"
                                         } else {
-                                            "przekazywana przez wartość (Move/Ownership)"
+                                            "passed by value (Move/Ownership)"
                                         };
                                         let insight = format!(
-                                            "Relacja AST w `{}`: Zmienna `{}` (zwracana przez `{}`) jest {} w wywołaniu `{}`. Obowiązuje bezwzględny zakaz łamania kontraktu typów i czasu życia referencji w sugestiach zmian.",
+                                            "AST relationship in `{}`: variable `{}` (returned by `{}`) is {} in the call `{}`. Suggested changes must never break the type contract or the reference lifetimes.",
                                             file_diff.new_path, var_name, sym, mode, receiver
                                         );
                                         if !relationships.contains(&insight) {
@@ -163,23 +163,20 @@ impl AstEngine {
         relationships
     }
 
-    /// Zwraca kompaktowe podsumowanie semantyczne pliku (Smart AST Chunking),
-    /// redukując objętość diffa o ~60% przy zachowaniu pełnej wiedzy architektonicznej.
+    /// Returns a compact semantic summary of the file (Smart AST Chunking),
+    /// reducing diff volume by ~60% while preserving the full architectural picture.
     #[allow(dead_code)]
     pub fn extract_ast_summary(file_diff: &FileDiff) -> String {
         let symbols = Self::extract_modified_symbols(file_diff);
-        let mut summary = format!("Plik: `{}`\n", file_diff.new_path);
+        let mut summary = format!("File: `{}`\n", file_diff.new_path);
         if !symbols.is_empty() {
-            summary.push_str(&format!(
-                "  Zmodyfikowane symbole: {}\n",
-                symbols.join(", ")
-            ));
+            summary.push_str(&format!("  Modified symbols: {}\n", symbols.join(", ")));
         }
         for (i, hunk) in file_diff.hunks.iter().enumerate() {
             let added_count = hunk.lines.iter().filter(|l| l.origin == '+').count();
             let removed_count = hunk.lines.iter().filter(|l| l.origin == '-').count();
             summary.push_str(&format!(
-                "  Hunk #{}: linie {}+{} (+{}, -{})\n",
+                "  Hunk #{}: lines {}+{} (+{}, -{})\n",
                 i + 1,
                 hunk.new_start,
                 hunk.new_lines,
@@ -190,15 +187,16 @@ impl AstEngine {
         summary
     }
 
-    /// Radar Gorących Ścieżek i Alokacji Pamięci (Altanix Hot-Path & Zero-Copy Allocation Radar)
-    /// Wykrywa ukryte alokacje na stercie w pętlach, blokady asynchroniczne przez `.await`,
-    /// nieograniczone odczyty strumieni oraz operacje I/O znak-po-znaku (z domyślnym językiem angielskim).
+    /// Altanix Hot-Path & Zero-Copy Allocation Radar.
+    /// Detects hidden heap allocations in loops, unbounded stream reads and
+    /// character-by-character I/O (defaults to English output). Locks held
+    /// across `.await` belong to the concurrency analyzer.
     pub fn scan_hot_path_and_allocations(file_diff: &FileDiff) -> Vec<String> {
         Self::scan_hot_path_and_allocations_with_lang(file_diff, "en")
     }
 
-    /// Wykrywa ukryte alokacje na stercie w pętlach, blokady asynchroniczne przez `.await`,
-    /// nieograniczone odczyty strumieni oraz operacje I/O znak-po-znaku z pełnym wsparciem wielojęzycznym i deduplikacją linii.
+    /// Detects hidden heap allocations in loops, unbounded stream reads and
+    /// character-by-character I/O, with multi-language output and line deduplication.
     pub fn scan_hot_path_and_allocations_with_lang(
         file_diff: &FileDiff,
         language: &str,
@@ -246,7 +244,7 @@ impl AstEngine {
                     continue;
                 }
 
-                // A. Wykrywanie ryzykownych migracji baz danych (Migration Guard)
+                // A. Detect risky database migrations (Migration Guard)
                 if is_sql {
                     let upper = trimmed.to_uppercase();
                     if upper.contains("ALTER TABLE")
@@ -266,7 +264,7 @@ impl AstEngine {
                     }
                 }
 
-                // B. Wykrywanie naruszenia architektury warstwowej (Architectural Drift Guard)
+                // B. Detect layered-architecture violations (Architectural Drift Guard)
                 if is_domain_or_core
                     && (trimmed.starts_with("use axum::")
                         || trimmed.starts_with("use actix_web::")
@@ -276,7 +274,7 @@ impl AstEngine {
                     arch_drift_lines.push((line_num, trimmed.to_string()));
                 }
 
-                // C. Wykrywanie nieograniczonych kanałów asynchronicznych (Unbounded Channel Risk)
+                // C. Detect unbounded async channels (Unbounded Channel Risk)
                 if (trimmed.contains("mpsc::unbounded_channel")
                     || trimmed.contains("unbounded_channel()"))
                     && !is_test_file
@@ -285,7 +283,7 @@ impl AstEngine {
                     unbounded_channel_lines.push(line_num);
                 }
 
-                // Śledzenie wejścia w pętlę (for / while / loop)
+                // Track loop entry (for / while / loop)
                 if trimmed.starts_with("for ")
                     || trimmed.starts_with("while ")
                     || trimmed == "loop {"
@@ -299,7 +297,7 @@ impl AstEngine {
                     loop_brace_depth += trimmed.chars().filter(|&c| c == '{').count() as i32;
                     loop_brace_depth -= trimmed.chars().filter(|&c| c == '}').count() as i32;
 
-                    // 1. Wykrywanie alokacji na stercie wewnątrz pętli (tylko w krytycznych ścieżkach, pomijamy konsolowe raporty i display)
+                    // 1. Detect heap allocations inside loops (critical paths only; console reports and display code are skipped)
                     if !is_cli_or_display
                         && !trimmed.contains("println!")
                         && !trimmed.contains("eprintln!")
@@ -312,7 +310,7 @@ impl AstEngine {
                         heap_allocs.push((line_num, trimmed.to_string()));
                     }
 
-                    // 2. Wykrywanie wywołań I/O write_all znak po znaku w pętli
+                    // 2. Detect character-by-character write_all I/O calls in a loop
                     if trimmed.contains("write_all(")
                         && (trimmed.contains("encode_utf8") || trimmed.contains("b\""))
                         && !syscall_lines.contains(&line_num)
@@ -327,7 +325,7 @@ impl AstEngine {
 
                 // Locks held across `.await` are reported by the concurrency analyzer (deadlock_detector).
 
-                // 4. Wykrywanie nieograniczonego odczytu ze strumienia standardowego wejścia
+                // 4. Detect unbounded reads from the standard input stream
                 if (trimmed.contains("read_to_end(") || trimmed.contains("read_to_string("))
                     && !trimmed.contains(".take(")
                     && !is_test_file
@@ -499,8 +497,8 @@ impl AstEngine {
         alerts
     }
 
-    /// Automatycznie generuje architektoniczny diagram Mermaid (`flowchart LR`) pokazujący
-    /// promień rażenia zmian (Blast Radius), zmodyfikowane moduły, symbole oraz ich relacje AST.
+    /// Automatically generates an architectural Mermaid diagram (`flowchart LR`) showing
+    /// the blast radius of the changes, the modified modules, symbols and their AST relationships.
     pub fn generate_blast_radius_mermaid(parsed_files: &[FileDiff], risk_score: u8) -> String {
         if parsed_files.is_empty() {
             return String::new();
@@ -623,7 +621,7 @@ index 111..222 100644
         let relationships = AstEngine::analyze_symbol_relationships(&files[0]);
         assert!(
             !relationships.is_empty(),
-            "Powinno wykryć relację powiązania symboli"
+            "Should detect a symbol relationship"
         );
         assert!(relationships[0].contains("stream"));
         assert!(relationships[0].contains("load_stream"));

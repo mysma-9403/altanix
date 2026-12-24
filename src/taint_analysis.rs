@@ -77,7 +77,7 @@ static SOURCE_PATTERNS: LazyLock<Vec<(TaintSourceKind, Regex)>> = LazyLock::new(
     vec![
         (
             TaintSourceKind::HttpBodyOrParam,
-            Regex::new(r"(?i:(?:\breq|\brequest|\bctx)\.(?:body|query|param|params|headers?|text|json|form|get_param|get_query)\b)|\bc\.(?:Query|Param|PostForm|GetHeader|BindJSON|ShouldBind)\(|\bPath\(|\bQuery\(|\bJson\(|\bForm\(|\bFormData\(|request\.(?:GET|POST|args|form|values)\b|\$_(?:GET|POST|REQUEST|COOKIE)\b|request\.get(?:Parameter|Header|QueryString|PathInfo)\(|Request\.(?:Query|Form|QueryString|Headers|Params)\[").unwrap(),
+            Regex::new(r"(?i:(?:\breq|\brequest|\bctx)\.(?:body|query|param|params|headers?|text|json|form|get_param|get_query)\b)|\bc\.(?:Query|Param|PostForm|GetHeader|BindJSON|ShouldBind)\(|\bPath\(|\bQuery\(|\bJson\(|\bForm\(|\bFormData\(|request\.(?:GET|POST|args|form|values)\b|\$_(?:GET|POST|REQUEST|COOKIE)\b|request\.get(?:Parameter|Header|QueryString|PathInfo)\(|Request\.(?:Query|Form|QueryString|Headers|Params)\[|\$request->(?:input|query|get|post|all|route|header|cookie|json)\(|\bInput::get\(|\brequest\(\)->(?:input|query|get|all)\(|\bparams\[|\bparams\.(?:require|fetch|permit)\(|request\.(?:raw_post|body\.read)\b|\bcookies\[|call\.request\.queryParameters\[|call\.parameters\[|call\.request\.headers\[|call\.receive(?:<|Text\(|Parameters\()").unwrap(),
         ),
         (
             TaintSourceKind::NetworkSocket,
@@ -102,12 +102,12 @@ static SINK_PATTERNS: LazyLock<Vec<(TaintSinkKind, Regex, &'static str)>> = Lazy
     vec![
         (
             TaintSinkKind::SqlExecution,
-            Regex::new(r"(?i)(?:sqlx::query|sqlx::query_as|conn\.execute|db\.query|db\.execute|pool\.query|cursor\.execute|session\.execute|raw_query|\.raw\(|knex\.raw|sequelize\.query|\$wpdb->query|mysqli_query|pg_query|\.executeQuery|\.executeUpdate|statement\.execute|stmt\.execute|new SqlCommand|new NpgsqlCommand|new MySqlCommand|\.ExecuteReader|\.ExecuteNonQuery|\.ExecuteScalar|FromSqlRaw|ExecuteSqlRaw)\s*\(").unwrap(),
+            Regex::new(r"(?i)(?:sqlx::query|sqlx::query_as|conn\.execute|db\.query|db\.execute|pool\.query|cursor\.execute|session\.execute|raw_query|\.raw\(|knex\.raw|sequelize\.query|\$wpdb->query|mysqli_query|pg_query|\.executeQuery|\.executeUpdate|statement\.execute|stmt\.execute|new SqlCommand|new NpgsqlCommand|new MySqlCommand|\.ExecuteReader|\.ExecuteNonQuery|\.ExecuteScalar|FromSqlRaw|ExecuteSqlRaw|mysql_query|\$(?:pdo|db|dbh|conn|connection|mysqli|link|database)->(?:query|exec|prepare)|DB::(?:select|statement|raw|unprepared|insert|update|delete)|->(?:whereRaw|selectRaw|orderByRaw|havingRaw|groupByRaw)|find_by_sql|connection\.(?:execute|exec_query|select_all|select_one|select_value)|TransactionManager\.current\(\)\.exec)\s*\(").unwrap(),
             "Use parameterised queries ($1, ?, named binds) or the ORM's query builder instead of interpolating values into SQL text",
         ),
         (
             TaintSinkKind::CommandExecution,
-            Regex::new(r"(?i)(?:Command::new|std::process::Command|child_process\.exec|execSync|subprocess\.(?:run|call|Popen|check_output)|os\.system|shell_exec|exec\.Command|Runtime\.getRuntime\(\)\.exec|new ProcessBuilder|Process\.Start|new ProcessStartInfo|\bsystem\(|\bpopen\()\s*").unwrap(),
+            Regex::new(r"(?i)(?:Command::new|std::process::Command|child_process\.exec|execSync|subprocess\.(?:run|call|Popen|check_output)|os\.system|shell_exec|exec\.Command|Runtime\.getRuntime\(\)\.exec|new ProcessBuilder|Process\.Start|new ProcessStartInfo|\bProcessBuilder\(|\bsystem\(|\bpopen\(|\bpassthru\(|\bproc_open\(|\bpcntl_exec\(|IO\.popen\(|Open3\.(?:capture2|capture2e|capture3|popen3|popen2)\(|Kernel\.(?:system|exec|spawn)\(|\bspawn\()\s*").unwrap(),
             "Validate the value against an allow-list, pass it as a separate argument (never through `sh -c`) and avoid building command strings",
         ),
         (
@@ -117,7 +117,7 @@ static SINK_PATTERNS: LazyLock<Vec<(TaintSinkKind, Regex, &'static str)>> = Lazy
         ),
         (
             TaintSinkKind::EvalOrDynamicCode,
-            Regex::new(r"(?i)\b(?:eval|exec|vm\.runInThisContext|new Function|pickle\.loads|yaml\.load)\s*\(").unwrap(),
+            Regex::new(r"(?i)\b(?:eval|exec|vm\.runInThisContext|new Function|pickle\.loads|yaml\.load|create_function|unserialize|instance_eval|class_eval|Marshal\.load|YAML\.load)\s*\(").unwrap(),
             "Never evaluate untrusted input as code; use a data format with a safe parser instead",
         ),
         (
@@ -146,7 +146,22 @@ static ASSIGNMENT_REGEX: LazyLock<Regex> = LazyLock::new(|| {
 /// SQL text (`"WHERE id = ?"`) are not mistaken for code, while keeping
 /// interpolations (`{id}`, `${id}`, `$id`) because those are code.
 fn code_only(line: &str) -> String {
+    scan_literals(line).0
+}
+
+/// True when a double-quoted or backtick string on the line interpolates a
+/// variable: `"$id"`, `"${id}"`, `"{$id}"` (PHP, Kotlin, Groovy, shell) or
+/// `"#{id}"` (Ruby). Python f-strings and C# `$"…"` are recognised by prefix
+/// in [`is_string_composition`].
+fn has_interpolation(line: &str) -> bool {
+    scan_literals(line).1
+}
+
+/// Walks a line of code and returns it with string-literal text blanked out
+/// (interpolated segments kept), plus whether any interpolation was seen.
+fn scan_literals(line: &str) -> (String, bool) {
     let mut out = String::with_capacity(line.len());
+    let mut interpolates = false;
     let chars: Vec<char> = line.chars().collect();
     let mut i = 0;
     let mut quote: Option<char> = None;
@@ -161,6 +176,7 @@ fn code_only(line: &str) -> String {
                 i += 1;
             }
             Some(q) => {
+                let next = chars.get(i + 1).copied();
                 if c == '\\' {
                     out.push(' ');
                     i += 2;
@@ -169,6 +185,10 @@ fn code_only(line: &str) -> String {
                     out.push(c);
                     i += 1;
                 } else if c == '{' {
+                    let prev = i.checked_sub(1).map(|p| chars[p]);
+                    if q != '\'' && (next == Some('$') || matches!(prev, Some('#') | Some('$'))) {
+                        interpolates = true;
+                    }
                     let mut depth = 0;
                     while i < chars.len() {
                         let d = chars[i];
@@ -185,6 +205,9 @@ fn code_only(line: &str) -> String {
                         i += 1;
                     }
                 } else if c == '$' {
+                    if q != '\'' && next.is_some_and(|n| n.is_alphabetic() || n == '_') {
+                        interpolates = true;
+                    }
                     out.push(c);
                     i += 1;
                     while i < chars.len() && (chars[i].is_alphanumeric() || chars[i] == '_') {
@@ -198,7 +221,7 @@ fn code_only(line: &str) -> String {
             }
         }
     }
-    out
+    (out, interpolates)
 }
 
 /// Whole-word identifier match (`id` must not match `valid`).
@@ -245,6 +268,11 @@ fn is_string_composition(expr: &str) -> bool {
         || expr.contains("$\"")
         || expr.contains("String.Format(")
         || expr.contains(".append(")
+        || expr.contains("sprintf(")
+        || expr.contains(". $")
+        || expr.contains(".$")
+        || expr.contains("% [")
+        || has_interpolation(expr)
 }
 
 /// True when the SQL statement on this line is parameterised (so an identifier on the line is a bind argument).
@@ -265,6 +293,11 @@ fn sql_is_parameterised(line: &str) -> bool {
         || line.contains(".setLong(")
         || line.contains("Parameters.Add")
         || line.contains(".AddWithValue(")
+        || line.contains("->bindParam(")
+        || line.contains("->bindValue(")
+        || line.contains("->execute([")
+        || line.contains("->execute(array(")
+        || line.contains(".setObject(")
 }
 
 #[derive(Clone)]
@@ -538,6 +571,31 @@ mod tests {
             "+    let raw_input = req.query(\"file\");\n+    let safe_input = sanitize_path(raw_input);\n+    fs::read_to_string(&safe_input);\n",
         );
         assert!(TaintAnalyzer::analyze_diff(&files).is_empty());
+    }
+
+    #[test]
+    fn interpolation_is_detected_only_in_interpolating_strings() {
+        assert!(has_interpolation(r#""SELECT * FROM users WHERE id = $id""#));
+        assert!(has_interpolation(r#""SELECT ${id}""#));
+        assert!(has_interpolation(r#""SELECT {$id}""#));
+        assert!(has_interpolation(r#""SELECT #{id}""#));
+        assert!(has_interpolation("`SELECT ${id}`"));
+        assert!(
+            !has_interpolation(r#"'SELECT $id'"#),
+            "single quotes never interpolate"
+        );
+        assert!(
+            !has_interpolation(r#""price: $5""#),
+            "a dollar amount is not a variable"
+        );
+        assert!(
+            !has_interpolation(r#""{\"a\": 1}""#),
+            "JSON braces are not interpolation"
+        );
+        assert!(
+            !has_interpolation(r#"format!("{}", id)"#),
+            "Rust placeholders are not interpolation"
+        );
     }
 
     #[test]

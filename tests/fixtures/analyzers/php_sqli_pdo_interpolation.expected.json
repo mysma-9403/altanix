@@ -1,0 +1,1 @@
+{"must":[{"category":"SECURITY","file":"src/UserRepository.php","line":6,"cwe":"CWE-89"}]}

@@ -1,0 +1,1 @@
+{"must":[{"category":"SECURITY","file":"app/models/user.rb","line":4,"cwe":"CWE-89"}]}

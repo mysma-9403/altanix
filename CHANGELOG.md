@@ -11,7 +11,12 @@ All notable changes to this project are documented here. The format follows
   `Retry-After`, JSON repair, schema rejection, provider fallback, anchoring and
   the no-fabrication guarantee; GitHub publishing tests for 422/403 fallbacks and
   in-place updates.
-- Analyzer corpus cases for Java and C# (SQL and command injection, prepared statements).
+- Taint analysis for PHP (superglobals, Laravel request accessors, PDO/mysqli, Eloquent raw
+  queries, `shell_exec`/`passthru`), Ruby (`params`, `find_by_sql`, `connection.execute`,
+  `Open3`/`IO.popen`) and Kotlin (Ktor `call.request`, JDBC), with `"$var"`, `"${var}"`,
+  `"{$var}"` and `"#{var}"` interpolation recognised as string composition.
+- Analyzer corpus cases for Java, Kotlin, C#, PHP and Ruby (SQL and command injection,
+  prepared statements and placeholders).
 - `GEMINI_BASE_URL` to route Gemini requests through a gateway; configurable retry backoff.
 - Weekly `cargo audit` workflow and a minimum-supported-Rust check in CI.
 - Unknown keys in `.altanix.yml` are reported as warnings with a "did you mean" hint

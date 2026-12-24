@@ -1,0 +1,1 @@
+{"must":[{"category":"SECURITY","file":"public/ping.php","line":3,"cwe":"CWE-78"}]}

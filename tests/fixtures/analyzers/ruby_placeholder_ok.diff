@@ -1,0 +1,11 @@
+diff --git a/app/models/user.rb b/app/models/user.rb
+new file mode 100644
+--- /dev/null
++++ b/app/models/user.rb
+@@ -0,0 +1,6 @@
++class User < ApplicationRecord
++  def self.lookup(params)
++    id = params[:id]
++    User.find_by_sql(["SELECT * FROM users WHERE id = ?", id])
++  end
++end

@@ -453,14 +453,13 @@ async fn render_repo_audit_report_by_id(
         .collect();
     let path = format!("data/audit_reports/{}.json", sanitized_id);
 
-    if let Ok(raw_json) = tokio::fs::read_to_string(&path).await {
-        if let Ok(report) =
+    if let Ok(raw_json) = tokio::fs::read_to_string(&path).await
+        && let Ok(report) =
             serde_json::from_str::<crate::repo_auditor::FullRepoAuditReport>(&raw_json)
-        {
-            return Html(crate::repo_auditor::RepoAuditor::render_html_report(
-                &report,
-            ));
-        }
+    {
+        return Html(crate::repo_auditor::RepoAuditor::render_html_report(
+            &report,
+        ));
     }
 
     let demo_files = crate::repo_auditor::RepoAuditor::demo_repository_files();
@@ -1650,12 +1649,12 @@ fn verify_stripe_signature(secret: &str, body: &[u8], signature_header: Option<&
             continue;
         }
         for sig_hex in &signatures {
-            if let Ok(expected_sig) = hex::decode(sig_hex) {
-                if let Ok(mut mac) = HmacSha256::new_from_slice(sec.as_bytes()) {
-                    mac.update(&payload);
-                    if mac.verify_slice(&expected_sig).is_ok() {
-                        return true;
-                    }
+            if let Ok(expected_sig) = hex::decode(sig_hex)
+                && let Ok(mut mac) = HmacSha256::new_from_slice(sec.as_bytes())
+            {
+                mac.update(&payload);
+                if mac.verify_slice(&expected_sig).is_ok() {
+                    return true;
                 }
             }
         }
@@ -1674,11 +1673,11 @@ async fn handle_stripe_webhook(
         .get("stripe-signature")
         .and_then(|h| h.to_str().ok());
 
-    if let Some(ref secret) = state.stripe_webhook_secret {
-        if !verify_stripe_signature(secret, &body, signature_header) {
-            warn!("❌ Stripe Webhook: Błędna lub brakująca sygnatura Stripe-Signature");
-            return (StatusCode::BAD_REQUEST, "Invalid signature").into_response();
-        }
+    if let Some(ref secret) = state.stripe_webhook_secret
+        && !verify_stripe_signature(secret, &body, signature_header)
+    {
+        warn!("❌ Stripe Webhook: Błędna lub brakująca sygnatura Stripe-Signature");
+        return (StatusCode::BAD_REQUEST, "Invalid signature").into_response();
     }
 
     let event: StripeWebhookPayload = match serde_json::from_slice(&body) {
@@ -1807,17 +1806,17 @@ async fn handle_stripe_checkout_redirect(
     };
 
     if let Ok(mut url) = reqwest::Url::parse(base_link) {
-        if let Some(ref tid) = query.tenant_id {
-            if !tid.trim().is_empty() {
-                url.query_pairs_mut()
-                    .append_pair("client_reference_id", tid.trim());
-            }
+        if let Some(ref tid) = query.tenant_id
+            && !tid.trim().is_empty()
+        {
+            url.query_pairs_mut()
+                .append_pair("client_reference_id", tid.trim());
         }
-        if let Some(ref email) = query.email {
-            if !email.trim().is_empty() {
-                url.query_pairs_mut()
-                    .append_pair("prefilled_email", email.trim());
-            }
+        if let Some(ref email) = query.email
+            && !email.trim().is_empty()
+        {
+            url.query_pairs_mut()
+                .append_pair("prefilled_email", email.trim());
         }
         return Redirect::to(url.as_str()).into_response();
     }
@@ -2050,143 +2049,127 @@ async fn handle_github_webhook(
 
     // 3. Obsługa komentarzy deweloperów on-demand (np. @altanix-bot review, @altanix-bot learn: ...)
     if event_type == "issue_comment" {
-        if action == "created" {
-            if let (Some(issue), Some(comment), Some(repo)) =
+        if action == "created"
+            && let (Some(issue), Some(comment), Some(repo)) =
                 (&payload.issue, &payload.comment, &payload.repository)
+            && issue.pull_request.is_some()
+        {
+            let body_trimmed = comment.body.trim();
+            let body_lower = body_trimmed.to_lowercase();
+            let installation_id = payload.installation.map(|i| i.id).unwrap_or(0);
+            let gh_token = if let Some(auth) = &state.github_auth {
+                auth.get_installation_token(installation_id).await.ok()
+            } else {
+                None
+            };
+            let gh_client = GitHubClient::new(gh_token);
+
+            // 3a. Interaktywne uczenie pamięci repozytorium (@altanix-bot learn: <reguła> lub /learn <reguła>)
+            let learned_rule_text = if let Some(idx) = body_lower.find("learn:") {
+                if body_lower.contains("altanix") || body_lower.starts_with("/learn:") {
+                    Some(body_trimmed[idx + 6..].trim().to_string())
+                } else {
+                    None
+                }
+            } else {
+                body_trimmed
+                    .strip_prefix("/learn ")
+                    .map(|stripped| stripped.trim().to_string())
+            };
+
+            if let Some(rule_text) = learned_rule_text
+                && !rule_text.is_empty()
             {
-                if issue.pull_request.is_some() {
-                    let body_trimmed = comment.body.trim();
-                    let body_lower = body_trimmed.to_lowercase();
-                    let installation_id = payload.installation.map(|i| i.id).unwrap_or(0);
-                    let gh_token = if let Some(auth) = &state.github_auth {
-                        auth.get_installation_token(installation_id).await.ok()
-                    } else {
-                        None
-                    };
-                    let gh_client = GitHubClient::new(gh_token);
+                let author = comment
+                    .user
+                    .as_ref()
+                    .map(|u| u.login.as_str())
+                    .unwrap_or("maintainer");
+                info!(
+                    "🧠 Neural Repo Memory: nauka nowej reguły dla {}/{} z PR #{}: '{}'",
+                    repo.owner.login, repo.name, issue.number, rule_text
+                );
+                let learned = state
+                    .repo_memory
+                    .learn_rule(&repo.owner.login, &repo.name, &rule_text, author)
+                    .await;
 
-                    // 3a. Interaktywne uczenie pamięci repozytorium (@altanix-bot learn: <reguła> lub /learn <reguła>)
-                    let learned_rule_text = if let Some(idx) = body_lower.find("learn:") {
-                        if body_lower.contains("altanix") || body_lower.starts_with("/learn:") {
-                            Some(body_trimmed[idx + 6..].trim().to_string())
-                        } else {
-                            None
-                        }
-                    } else {
-                        body_trimmed
-                            .strip_prefix("/learn ")
-                            .map(|stripped| stripped.trim().to_string())
-                    };
+                // Rejestruj również sygnał w Data Flywheel
+                let _ = state
+                    .data_flywheel
+                    .record_feedback(
+                        &repo.owner.login,
+                        &repo.name,
+                        issue.number,
+                        crate::data_flywheel::FeedbackSignalType::ReactionPositive,
+                        Some(format!("Maintainer @{} taught rule: {}", author, rule_text)),
+                    )
+                    .await;
 
-                    if let Some(rule_text) = learned_rule_text {
-                        if !rule_text.is_empty() {
-                            let author = comment
-                                .user
-                                .as_ref()
-                                .map(|u| u.login.as_str())
-                                .unwrap_or("maintainer");
-                            info!(
-                                "🧠 Neural Repo Memory: nauka nowej reguły dla {}/{} z PR #{}: '{}'",
-                                repo.owner.login, repo.name, issue.number, rule_text
-                            );
-                            let learned = state
-                                .repo_memory
-                                .learn_rule(&repo.owner.login, &repo.name, &rule_text, author)
-                                .await;
+                let _ = gh_client
+                    .add_comment_reaction(&repo.owner.login, &repo.name, comment.id, "rocket")
+                    .await;
 
-                            // Rejestruj również sygnał w Data Flywheel
-                            let _ = state
-                                .data_flywheel
-                                .record_feedback(
-                                    &repo.owner.login,
-                                    &repo.name,
-                                    issue.number,
-                                    crate::data_flywheel::FeedbackSignalType::ReactionPositive,
-                                    Some(format!(
-                                        "Maintainer @{} taught rule: {}",
-                                        author, rule_text
-                                    )),
-                                )
-                                .await;
-
-                            let _ = gh_client
-                                .add_comment_reaction(
-                                    &repo.owner.login,
-                                    &repo.name,
-                                    comment.id,
-                                    "rocket",
-                                )
-                                .await;
-
-                            let reply_msg = format!(
-                                "### 🧠 Altanix Neural Repo Memory™ — Zapisano Inwariant Architektoniczny\n\n\
+                let reply_msg = format!(
+                    "### 🧠 Altanix Neural Repo Memory™ — Zapisano Inwariant Architektoniczny\n\n\
                                 > **Reguła (`{}`):** {}\n\n\
                                 Od tej chwili **Altanix** trwale zapamiętał tę konwencję dla repozytorium `{}/{}` (dodane przez @{}) i będzie egzekwował ją we wszystkich przyszłych Pull Requestach.",
-                                learned.id, learned.rule_text, repo.owner.login, repo.name, author
-                            );
-                            let _ = gh_client
-                                .post_pr_comment(
-                                    &repo.owner.login,
-                                    &repo.name,
-                                    issue.number,
-                                    &reply_msg,
-                                )
-                                .await;
+                    learned.id, learned.rule_text, repo.owner.login, repo.name, author
+                );
+                let _ = gh_client
+                    .post_pr_comment(&repo.owner.login, &repo.name, issue.number, &reply_msg)
+                    .await;
 
-                            return (StatusCode::OK, "Repository rule learned").into_response();
-                        }
-                    }
+                return (StatusCode::OK, "Repository rule learned").into_response();
+            }
 
-                    // 3b. On-demand PR Review (@altanix-bot review, /review)
-                    if body_lower.contains("@altanix")
-                        || body_lower.contains("/review")
-                        || body_lower.contains("altanix-bot")
-                    {
-                        info!(
-                            "💬 Wykryto polecenie on-demand review w PR #{}: {}",
-                            issue.number, comment.body
-                        );
-                        let _ = gh_client
-                            .add_comment_reaction(&repo.owner.login, &repo.name, comment.id, "eyes")
-                            .await;
+            // 3b. On-demand PR Review (@altanix-bot review, /review)
+            if body_lower.contains("@altanix")
+                || body_lower.contains("/review")
+                || body_lower.contains("altanix-bot")
+            {
+                info!(
+                    "💬 Wykryto polecenie on-demand review w PR #{}: {}",
+                    issue.number, comment.body
+                );
+                let _ = gh_client
+                    .add_comment_reaction(&repo.owner.login, &repo.name, comment.id, "eyes")
+                    .await;
 
-                        match gh_client
-                            .fetch_pr_details(&repo.owner.login, &repo.name, issue.number)
-                            .await
-                        {
-                            Ok((head_sha, base_ref)) => {
-                                let job = PrJob {
-                                    key: PrJobKey {
-                                        owner: repo.owner.login.clone(),
-                                        repo: repo.name.clone(),
-                                        pull_number: issue.number,
-                                    },
-                                    head_sha,
-                                    base_ref,
-                                    installation_id,
-                                    pr_title: None,
-                                    pr_description: None,
-                                };
-                                match enqueue_pr_review_job(&state, job).await {
-                                    Ok(_) => {
-                                        return (StatusCode::ACCEPTED, "On-demand review queued")
-                                            .into_response();
-                                    }
-                                    Err(e) => {
-                                        return (StatusCode::INTERNAL_SERVER_ERROR, e)
-                                            .into_response();
-                                    }
-                                }
-                            }
-                            Err(e) => {
-                                error!("Błąd pobierania szczegółów PR #{}: {}", issue.number, e);
-                                return (
-                                    StatusCode::INTERNAL_SERVER_ERROR,
-                                    "Failed to fetch PR details",
-                                )
+                match gh_client
+                    .fetch_pr_details(&repo.owner.login, &repo.name, issue.number)
+                    .await
+                {
+                    Ok((head_sha, base_ref)) => {
+                        let job = PrJob {
+                            key: PrJobKey {
+                                owner: repo.owner.login.clone(),
+                                repo: repo.name.clone(),
+                                pull_number: issue.number,
+                            },
+                            head_sha,
+                            base_ref,
+                            installation_id,
+                            pr_title: None,
+                            pr_description: None,
+                        };
+                        match enqueue_pr_review_job(&state, job).await {
+                            Ok(_) => {
+                                return (StatusCode::ACCEPTED, "On-demand review queued")
                                     .into_response();
                             }
+                            Err(e) => {
+                                return (StatusCode::INTERNAL_SERVER_ERROR, e).into_response();
+                            }
                         }
+                    }
+                    Err(e) => {
+                        error!("Błąd pobierania szczegółów PR #{}: {}", issue.number, e);
+                        return (
+                            StatusCode::INTERNAL_SERVER_ERROR,
+                            "Failed to fetch PR details",
+                        )
+                            .into_response();
                     }
                 }
             }
@@ -2346,34 +2329,30 @@ async fn handle_github_setup_redirect(
     if let Some(cookie_hdr) = headers
         .get(axum::http::header::COOKIE)
         .and_then(|c| c.to_str().ok())
+        && let Some(token) = extract_session_token(cookie_hdr)
+        && let Some(user) = state.tenant_store.get_user_by_session(&token).await
+        && let Some(mut existing_tenant) =
+            state.tenant_store.get_tenant_by_uuid(&user.tenant_id).await
     {
-        if let Some(token) = extract_session_token(cookie_hdr) {
-            if let Some(user) = state.tenant_store.get_user_by_session(&token).await {
-                if let Some(mut existing_tenant) =
-                    state.tenant_store.get_tenant_by_uuid(&user.tenant_id).await
-                {
-                    if let Some(inst_id) = query.installation_id {
-                        existing_tenant.user_email = Some(user.email.clone());
-                        existing_tenant.canonical_email = Some(user.canonical_email.clone());
-                        existing_tenant.plan = user.plan;
-                        existing_tenant.lifetime = existing_tenant.lifetime || user.lifetime;
-                        state
-                            .tenant_store
-                            .register_tenant(inst_id, existing_tenant)
-                            .await;
-                    }
-                    return Redirect::to(&format!("/dashboard/{}", user.tenant_id));
-                }
-            }
+        if let Some(inst_id) = query.installation_id {
+            existing_tenant.user_email = Some(user.email.clone());
+            existing_tenant.canonical_email = Some(user.canonical_email.clone());
+            existing_tenant.plan = user.plan;
+            existing_tenant.lifetime = existing_tenant.lifetime || user.lifetime;
+            state
+                .tenant_store
+                .register_tenant(inst_id, existing_tenant)
+                .await;
         }
+        return Redirect::to(&format!("/dashboard/{}", user.tenant_id));
     }
 
     // 2. Jeśli wywołano /setup bezpośrednio z GitHuba z prawdziwym installation_id (> 100), powiąż lub utwórz organizację
-    if let Some(inst_id) = query.installation_id {
-        if inst_id > 100 {
-            let tenant = state.tenant_store.get_or_create_tenant(inst_id).await;
-            return Redirect::to(&format!("/dashboard/{}", tenant.tenant_id));
-        }
+    if let Some(inst_id) = query.installation_id
+        && inst_id > 100
+    {
+        let tenant = state.tenant_store.get_or_create_tenant(inst_id).await;
+        return Redirect::to(&format!("/dashboard/{}", tenant.tenant_id));
     }
 
     // 3. Brak sesji i brak installation_id z GitHuba (np. boty skanujące /setup) -> przekieruj do logowania!
@@ -4822,16 +4801,16 @@ async fn handle_gitlab_webhook(
     headers: HeaderMap,
     Json(payload): Json<crate::gitlab::GitLabWebhookPayload>,
 ) -> Response {
-    if let Ok(expected_secret) = std::env::var("GITLAB_WEBHOOK_SECRET") {
-        if !expected_secret.trim().is_empty() {
-            let provided = headers.get("x-gitlab-token").and_then(|v| v.to_str().ok());
-            if !crate::gitlab::verify_gitlab_token(expected_secret.trim(), provided) {
-                return (
-                    StatusCode::UNAUTHORIZED,
-                    Json(serde_json::json!({ "error": "Invalid X-Gitlab-Token" })),
-                )
-                    .into_response();
-            }
+    if let Ok(expected_secret) = std::env::var("GITLAB_WEBHOOK_SECRET")
+        && !expected_secret.trim().is_empty()
+    {
+        let provided = headers.get("x-gitlab-token").and_then(|v| v.to_str().ok());
+        if !crate::gitlab::verify_gitlab_token(expected_secret.trim(), provided) {
+            return (
+                StatusCode::UNAUTHORIZED,
+                Json(serde_json::json!({ "error": "Invalid X-Gitlab-Token" })),
+            )
+                .into_response();
         }
     }
 
@@ -4872,27 +4851,27 @@ async fn handle_gitlab_webhook(
     let mr_iid = mr.iid;
     let orchestrator = state.orchestrator.clone();
 
-    if let Ok(token) = std::env::var("GITLAB_TOKEN") {
-        if !token.trim().is_empty() {
-            tokio::spawn(async move {
-                let gl = crate::gitlab::GitLabClient::new(base_url, token);
-                match gl.fetch_mr_diff(&project_id, mr_iid).await {
-                    Ok(diff) => {
-                        if let Ok(review) = orchestrator
-                            .run_pipeline_with_options(&diff, "en", 0.80)
-                            .await
-                        {
-                            let md = format!(
-                                "## 🪶 Altanix Architectural & Security Review\n\n**Risk Score:** `{}/10`\n\n{}",
-                                review.pr_summary.risk_score, review.pr_summary.walkthrough
-                            );
-                            let _ = gl.post_mr_note(&project_id, mr_iid, &md).await;
-                        }
+    if let Ok(token) = std::env::var("GITLAB_TOKEN")
+        && !token.trim().is_empty()
+    {
+        tokio::spawn(async move {
+            let gl = crate::gitlab::GitLabClient::new(base_url, token);
+            match gl.fetch_mr_diff(&project_id, mr_iid).await {
+                Ok(diff) => {
+                    if let Ok(review) = orchestrator
+                        .run_pipeline_with_options(&diff, "en", 0.80)
+                        .await
+                    {
+                        let md = format!(
+                            "## 🪶 Altanix Architectural & Security Review\n\n**Risk Score:** `{}/10`\n\n{}",
+                            review.pr_summary.risk_score, review.pr_summary.walkthrough
+                        );
+                        let _ = gl.post_mr_note(&project_id, mr_iid, &md).await;
                     }
-                    Err(e) => warn!("GitLab MR diff fetch failed: {}", e),
                 }
-            });
-        }
+                Err(e) => warn!("GitLab MR diff fetch failed: {}", e),
+            }
+        });
     }
 
     (

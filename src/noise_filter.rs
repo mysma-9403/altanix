@@ -7,8 +7,8 @@ use tracing::info;
 pub struct SemanticNoiseFilter;
 
 impl SemanticNoiseFilter {
-    /// Sprawdza, czy komentarz inline powinien zostać wyciszony (suppressed)
-    /// ze względu na dopasowanie do odrzuconych w przeszłości uwag lub reguł repozytorium
+    /// Checks whether an inline comment should be suppressed
+    /// because it matches previously rejected feedback or a repository rule
     pub fn should_suppress(
         comment: &InlineComment,
         learned_rules: &[LearnedRule],
@@ -17,34 +17,32 @@ impl SemanticNoiseFilter {
         let comment_body_lower = comment.comment_body.to_lowercase();
         let reasoning_lower = comment.reasoning_chain.to_lowercase();
 
-        // 1. Sprawdzenie zakazanych wzorców z Neural Repo Memory
+        // 1. Check forbidden patterns from Neural Repo Memory
         for rule in learned_rules {
             let rule_lower = rule.rule_text.to_lowercase();
 
-            // Jeśli reguła wyraźnie zabrania danej uwagi (np. "never suggest Box<dyn Read>")
-            if rule_lower.contains("never suggest") || rule_lower.contains("nie sugeruj") {
-                if let Some(forbidden_phrase) = Self::extract_forbidden_phrase(&rule_lower) {
-                    if comment_body_lower.contains(&forbidden_phrase)
-                        || reasoning_lower.contains(&forbidden_phrase)
-                    {
-                        info!(
-                            "finding suppressed: contradicts project rule '{}'",
-                            rule.rule_text
-                        );
-                        return (
-                            true,
-                            Some(format!("suppressed by repository rule: {}", rule.rule_text)),
-                        );
-                    }
-                }
+            // If the rule explicitly forbids a given remark (e.g. "never suggest Box<dyn Read>"; the Polish form "nie sugeruj" is accepted too)
+            if (rule_lower.contains("never suggest") || rule_lower.contains("nie sugeruj"))
+                && let Some(forbidden_phrase) = Self::extract_forbidden_phrase(&rule_lower)
+                && (comment_body_lower.contains(&forbidden_phrase)
+                    || reasoning_lower.contains(&forbidden_phrase))
+            {
+                info!(
+                    "finding suppressed: contradicts project rule '{}'",
+                    rule.rule_text
+                );
+                return (
+                    true,
+                    Some(format!("suppressed by repository rule: {}", rule.rule_text)),
+                );
             }
         }
 
-        // 2. Porównanie semantyczne (Jaccard Similarity na tokenach słownych) z odrzuconymi uwagami w historii
+        // 2. Semantic comparison (Jaccard similarity over word tokens) against remarks rejected in the past
         let comment_tokens = Self::tokenize(&comment_body_lower);
 
         for sample in negative_samples {
-            // Sprawdzamy próbki, które dostały ujemną ocenę lub zostały odrzucone
+            // Only consider samples that received a negative score or were rejected
             let is_negative = sample.feedback_score.is_some_and(|s| s < 0.0)
                 || sample.feedback_notes.iter().any(|n| {
                     n.to_lowercase().contains("closed")
@@ -59,7 +57,7 @@ impl SemanticNoiseFilter {
             let sample_tokens = Self::tokenize(&sample.model_output_raw.to_lowercase());
             let sim = Self::jaccard_similarity(&comment_tokens, &sample_tokens);
 
-            // Jeśli podobieństwo do odrzuconej uwagi przekracza próg 0.65
+            // If the similarity to a rejected remark exceeds the 0.65 threshold
             if sim > 0.65 {
                 info!(
                     "finding suppressed: similarity {:.2} to feedback rejected in PR #{}",
@@ -78,7 +76,7 @@ impl SemanticNoiseFilter {
         (false, None)
     }
 
-    /// Wyciąga zabronioną frazę z reguły (np. "never suggest Box<dyn Read>" -> "box<dyn read>")
+    /// Extracts the forbidden phrase from a rule (e.g. "never suggest Box<dyn Read>" -> "box<dyn read>")
     fn extract_forbidden_phrase(rule: &str) -> Option<String> {
         if let Some(idx) = rule.find("never suggest ") {
             let phrase = rule[idx + 14..]
@@ -99,7 +97,7 @@ impl SemanticNoiseFilter {
         None
     }
 
-    /// Dzieli tekst na zbiór unikalnych słów kluczowych (pomijając słowa powszechne)
+    /// Splits text into a set of unique keywords (skipping common words)
     fn tokenize(text: &str) -> HashSet<String> {
         let mut tokens = HashSet::new();
         for word in text.split_whitespace() {
@@ -113,7 +111,7 @@ impl SemanticNoiseFilter {
         tokens
     }
 
-    /// Współczynnik Jaccarda między dwoma zbiorami tokenów
+    /// Jaccard coefficient between two token sets
     fn jaccard_similarity(a: &HashSet<String>, b: &HashSet<String>) -> f64 {
         if a.is_empty() || b.is_empty() {
             return 0.0;

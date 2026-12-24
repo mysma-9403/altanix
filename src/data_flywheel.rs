@@ -10,7 +10,7 @@ use tokio::sync::RwLock;
 use tracing::{debug, info, warn};
 use uuid::Uuid;
 
-/// Etap potoku analizy, z którego pochodzi próbka treningowa
+/// Analysis pipeline stage a training sample originates from
 #[derive(Debug, Clone, Copy, Serialize, Deserialize, PartialEq, Eq, Hash)]
 #[serde(rename_all = "snake_case")]
 pub enum TrainingStage {
@@ -35,7 +35,7 @@ impl TrainingStage {
     }
 }
 
-/// Metadane kontekstowe próbki do trenowania modeli
+/// Context metadata of a model-training sample
 #[derive(Debug, Clone, Serialize, Deserialize, Default)]
 pub struct SampleContextMetadata {
     pub has_repo_context: bool,
@@ -46,7 +46,7 @@ pub struct SampleContextMetadata {
     pub client_plan: String,
 }
 
-/// Pojedyncza wyselekcjonowana próbka do Fine-Tuningu (SFT / DPO)
+/// A single curated fine-tuning sample (SFT / DPO)
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct TrainingSample {
     pub id: String,
@@ -63,14 +63,14 @@ pub struct TrainingSample {
     pub model_name: String,
     pub model_output_raw: String,
     pub confidence_score: f64,
-    /// Sygnał zwrotny (1.0 = PR zmergowany / sugestia przyjęta, -1.0 = odrzucona)
+    /// Feedback signal (1.0 = PR merged / suggestion accepted, -1.0 = rejected)
     #[serde(skip_serializing_if = "Option::is_none")]
     pub feedback_score: Option<f64>,
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub feedback_notes: Vec<String>,
 }
 
-/// Sygnał zwrotny z platformy GitHub (RLHF / DPO signal)
+/// Feedback signal from GitHub (RLHF / DPO signal)
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct FeedbackSignal {
     pub id: String,
@@ -85,15 +85,15 @@ pub struct FeedbackSignal {
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
 #[serde(rename_all = "snake_case")]
 pub enum FeedbackSignalType {
-    PrMerged,             // PR został zmergowany przez maintainera (silny sygnał pozytywny)
-    PrClosedWithoutMerge, // PR odrzucony
-    SuggestionCommitted,  // Sugestia bota została zaakceptowana i dodana do commita
-    ReactionPositive,     // Reakcja (np. 👍, ❤️, 🚀)
-    ReactionNegative,     // Reakcja (np. 👎, 😕)
+    PrMerged,             // PR was merged by a maintainer (strong positive signal)
+    PrClosedWithoutMerge, // PR rejected
+    SuggestionCommitted,  // Bot suggestion was accepted and committed
+    ReactionPositive,     // Reaction (e.g. 👍, ❤️, 🚀)
+    ReactionNegative,     // Reaction (e.g. 👎, 😕)
     MaintainerReviewApproved,
 }
 
-/// Statystyki zbioru danych Data Flywheel
+/// Data Flywheel dataset statistics
 #[derive(Debug, Clone, Serialize, Deserialize, Default)]
 pub struct FlywheelStats {
     pub total_samples: usize,
@@ -108,7 +108,7 @@ pub struct FlywheelStats {
     pub storage_bytes: u64,
 }
 
-/// Format eksportu kompatybilny z ShareGPT / HuggingFace TRL / Axolotl / OpenAI SFT
+/// Export format compatible with ShareGPT / HuggingFace TRL / Axolotl / OpenAI SFT
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct ShareGptMessage {
     pub from: String,
@@ -122,7 +122,7 @@ pub struct ShareGptSample {
     pub metadata: HashMap<String, serde_json::Value>,
 }
 
-/// Format eksportu dla treningu preferencji DPO (Direct Preference Optimization - TRL / Axolotl)
+/// Export format for DPO preference training (Direct Preference Optimization - TRL / Axolotl)
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct DpoSample {
     pub id: String,
@@ -132,15 +132,15 @@ pub struct DpoSample {
     pub metadata: HashMap<String, serde_json::Value>,
 }
 
-/// Moduł czyszczenia danych z potencjalnych sekretów, kluczy API i danych wrażliwych (PII & Secret Sanitizer)
+/// Scrubs potential secrets, API keys and sensitive data from samples (PII & Secret Sanitizer)
 pub struct SecretSanitizer;
 
 impl SecretSanitizer {
-    /// Maskuje znalezione tokeny, klucze API i prywatne klucze kryptograficzne
+    /// Masks detected tokens, API keys and private cryptographic keys
     pub fn sanitize(text: &str) -> String {
         let mut result = text.to_string();
 
-        // 1. Klucze prywatne RSA / OPENSSH / PGP
+        // 1. RSA / OPENSSH / PGP private keys
         let priv_key_regex = regex::Regex::new(
             r"-----BEGIN[ A-Z0-9_-]+PRIVATE KEY-----[\s\S]*?-----END[ A-Z0-9_-]+PRIVATE KEY-----",
         )
@@ -149,32 +149,32 @@ impl SecretSanitizer {
             .replace_all(&result, "[REDACTED_PRIVATE_KEY]")
             .to_string();
 
-        // 2. Tokeny GitHuba (ghp_, gho_, ghu_, ghb_, github_pat_)
+        // 2. GitHub tokens (ghp_, gho_, ghu_, ghb_, github_pat_)
         let gh_token_regex =
             regex::Regex::new(r"(ghp|gho|ghu|ghb|github_pat)_[a-zA-Z0-9_]{30,80}").unwrap();
         result = gh_token_regex
             .replace_all(&result, "[REDACTED_GITHUB_TOKEN]")
             .to_string();
 
-        // 3. Klucze OpenAI (sk-...)
+        // 3. OpenAI keys (sk-...)
         let openai_key_regex = regex::Regex::new(r"sk-[a-zA-Z0-9]{32,}").unwrap();
         result = openai_key_regex
             .replace_all(&result, "[REDACTED_OPENAI_KEY]")
             .to_string();
 
-        // 4. Klucze Google Gemini / Google Cloud (AIzaSy...)
+        // 4. Google Gemini / Google Cloud keys (AIzaSy...)
         let google_key_regex = regex::Regex::new(r"AIzaSy[a-zA-Z0-9_-]{33}").unwrap();
         result = google_key_regex
             .replace_all(&result, "[REDACTED_GOOGLE_KEY]")
             .to_string();
 
-        // 5. Klucze AWS Access Key ID (AKIA...)
+        // 5. AWS Access Key IDs (AKIA...)
         let aws_key_regex = regex::Regex::new(r"AKIA[0-9A-Z]{16}").unwrap();
         result = aws_key_regex
             .replace_all(&result, "[REDACTED_AWS_KEY]")
             .to_string();
 
-        // 6. Hasła w URL-ach połączeń (np. postgres://user:password@host)
+        // 6. Passwords in connection URLs (e.g. postgres://user:password@host)
         let conn_str_regex = regex::Regex::new(r"://([^:@\s]+):([^@\s]+)@").unwrap();
         result = conn_str_regex
             .replace_all(&result, "://$1:[REDACTED_PASSWORD]@")
@@ -184,7 +184,7 @@ impl SecretSanitizer {
     }
 }
 
-/// Główny silnik zbierania i wersjonowania danych treningowych (Altanix Data Flywheel)
+/// Main engine for collecting and versioning training data (Altanix Data Flywheel)
 #[derive(Clone)]
 pub struct DataFlywheel {
     base_dir: PathBuf,
@@ -206,7 +206,7 @@ impl DataFlywheel {
             stats: Arc::new(RwLock::new(FlywheelStats::default())),
         };
 
-        // Asynchroniczne lub leniwe przeładowanie istniejących statystyk
+        // Asynchronously (lazily) reload the existing statistics
         let fw_clone = flywheel.clone();
         tokio::spawn(async move {
             fw_clone.recompute_stats().await;
@@ -215,7 +215,7 @@ impl DataFlywheel {
         flywheel
     }
 
-    /// Przelicza bieżące statystyki zebranych próbek z dysku
+    /// Recomputes the current statistics of collected samples from disk
     pub async fn recompute_stats(&self) {
         if !self.samples_file.exists() {
             return;
@@ -251,19 +251,19 @@ impl DataFlywheel {
             }
         }
 
-        if self.feedback_file.exists() {
-            if let Ok(content) = tokio::fs::read_to_string(&self.feedback_file).await {
-                for line in content.lines() {
-                    let trimmed = line.trim();
-                    if trimmed.is_empty() {
-                        continue;
-                    }
-                    if let Ok(signal) = serde_json::from_str::<FeedbackSignal>(trimmed) {
-                        if signal.signal_type == FeedbackSignalType::PrMerged {
-                            stats.merged_prs_confirmed += 1;
-                            stats.positive_signals_count += 1;
-                        }
-                    }
+        if self.feedback_file.exists()
+            && let Ok(content) = tokio::fs::read_to_string(&self.feedback_file).await
+        {
+            for line in content.lines() {
+                let trimmed = line.trim();
+                if trimmed.is_empty() {
+                    continue;
+                }
+                if let Ok(signal) = serde_json::from_str::<FeedbackSignal>(trimmed)
+                    && signal.signal_type == FeedbackSignalType::PrMerged
+                {
+                    stats.merged_prs_confirmed += 1;
+                    stats.positive_signals_count += 1;
                 }
             }
         }
@@ -271,19 +271,19 @@ impl DataFlywheel {
         let mut lock = self.stats.write().await;
         *lock = stats;
         info!(
-            "🧠 Altanix Data Flywheel: załadowano {} próbek treningowych (języki: {:?}, zmergowane PR: {})",
+            "🧠 Altanix Data Flywheel: loaded {} training samples (languages: {:?}, merged PRs: {})",
             lock.total_samples,
             lock.languages.keys().collect::<Vec<_>>(),
             lock.merged_prs_confirmed
         );
     }
 
-    /// Pobiera migawkę statystyk Data Flywheel
+    /// Returns a snapshot of the Data Flywheel statistics
     pub async fn get_stats(&self) -> FlywheelStats {
         self.stats.read().await.clone()
     }
 
-    /// Zapisuje wyselekcjonowaną próbkę treningową do bufora JSONL (z automatyczną sanityzacją sekretów)
+    /// Writes a curated training sample to the JSONL buffer (with automatic secret sanitization)
     #[allow(clippy::too_many_arguments)]
     pub async fn record_sample(
         &self,
@@ -300,17 +300,17 @@ impl DataFlywheel {
         model_output_raw: &str,
         confidence_score: f64,
     ) -> Result<String> {
-        // Pomijamy próbki o niskim progu pewności, aby utrzymać wysoką jakość zbioru (High-Quality Filter)
+        // Skip low-confidence samples to keep the dataset quality high (High-Quality Filter)
         if confidence_score < 0.70 {
             debug!(
-                "Pominięto zapis próbki do Data Flywheel (score {:.2} < 0.70)",
+                "Skipped recording sample to Data Flywheel (score {:.2} < 0.70)",
                 confidence_score
             );
             return Ok(String::new());
         }
 
         if let Err(e) = create_dir_all(&self.base_dir).await {
-            warn!("Błąd tworzenia katalogu Data Flywheel: {}", e);
+            warn!("Failed to create Data Flywheel directory: {}", e);
         }
 
         let sample_id = Uuid::new_v4().to_string();
@@ -335,20 +335,20 @@ impl DataFlywheel {
         };
 
         let json_line = serde_json::to_string(&sample)
-            .context("Błąd serializacji próbki treningowej do JSON")?;
+            .context("Failed to serialize training sample to JSON")?;
 
         let mut file = OpenOptions::new()
             .create(true)
             .append(true)
             .open(&self.samples_file)
             .await
-            .context("Błąd otwarcia pliku samples.jsonl")?;
+            .context("Failed to open samples.jsonl")?;
 
         file.write_all(format!("{}\n", json_line).as_bytes())
             .await
-            .context("Błąd zapisu linii JSONL do samples.jsonl")?;
+            .context("Failed to write JSONL line to samples.jsonl")?;
 
-        // Zaktualizuj statystyki w pamięci
+        // Update in-memory statistics
         {
             let mut stats = self.stats.write().await;
             stats.total_samples += 1;
@@ -365,13 +365,13 @@ impl DataFlywheel {
         }
 
         debug!(
-            "🧠 Zarejestrowano nową próbkę w Data Flywheel: {} ({:?}, score: {:.2})",
+            "🧠 Recorded new sample in Data Flywheel: {} ({:?}, score: {:.2})",
             sample_id, stage, confidence_score
         );
         Ok(sample_id)
     }
 
-    /// Rejestruje sygnał zwrotny z GitHuba (np. gdy PR zostanie pomyślnie zmergowany)
+    /// Records a feedback signal from GitHub (e.g. when a PR gets merged)
     pub async fn record_feedback(
         &self,
         repo_owner: &str,
@@ -381,7 +381,7 @@ impl DataFlywheel {
         details: Option<String>,
     ) -> Result<()> {
         if let Err(e) = create_dir_all(&self.base_dir).await {
-            warn!("Błąd tworzenia katalogu Data Flywheel: {}", e);
+            warn!("Failed to create Data Flywheel directory: {}", e);
         }
 
         let signal = FeedbackSignal {
@@ -414,13 +414,13 @@ impl DataFlywheel {
         }
 
         info!(
-            "🎯 Zarejestrowano sygnał zwrotny w Data Flywheel: {:?} dla {}/{} #{}",
+            "🎯 Recorded feedback signal in Data Flywheel: {:?} for {}/{} #{}",
             signal_type, repo_owner, repo_name, pull_number
         );
         Ok(())
     }
 
-    /// Eksportuje zbiór danych w standardowym formacie ShareGPT / HuggingFace TRL (gotowym do natychmiastowego Fine-Tuningu)
+    /// Exports the dataset in the standard ShareGPT / HuggingFace TRL format (ready for fine-tuning)
     pub async fn export_sharegpt(
         &self,
         filter_stage: Option<TrainingStage>,
@@ -438,10 +438,10 @@ impl DataFlywheel {
                 continue;
             }
             if let Ok(sample) = serde_json::from_str::<TrainingSample>(trimmed) {
-                if let Some(stage) = filter_stage {
-                    if sample.stage != stage {
-                        continue;
-                    }
+                if let Some(stage) = filter_stage
+                    && sample.stage != stage
+                {
+                    continue;
                 }
 
                 let mut metadata = HashMap::new();
@@ -491,7 +491,7 @@ impl DataFlywheel {
         Ok(result)
     }
 
-    /// Pobiera N ostatnich próbek zebranych w Data Flywheel do podglądu w interfejsie
+    /// Returns the N most recent Data Flywheel samples for preview in the UI
     pub async fn get_recent_samples(&self, limit: usize) -> Result<Vec<TrainingSample>> {
         if !self.samples_file.exists() {
             return Ok(Vec::new());
@@ -516,7 +516,7 @@ impl DataFlywheel {
         Ok(samples)
     }
 
-    /// Eksportuje zbiór danych w formacie preferencji DPO (Direct Preference Optimization)
+    /// Exports the dataset in the DPO preference format (Direct Preference Optimization)
     pub async fn export_dpo(&self, filter_stage: Option<TrainingStage>) -> Result<Vec<DpoSample>> {
         if !self.samples_file.exists() {
             return Ok(Vec::new());
@@ -525,31 +525,31 @@ impl DataFlywheel {
         let content = tokio::fs::read_to_string(&self.samples_file).await?;
         let mut dpo_samples = Vec::new();
 
-        // 1. Zbuduj mapę zmergowanych PR na podstawie feedback.jsonl
+        // 1. Build the set of merged PRs from feedback.jsonl
         let mut merged_prs = std::collections::HashSet::new();
-        if self.feedback_file.exists() {
-            if let Ok(fb_content) = tokio::fs::read_to_string(&self.feedback_file).await {
-                for line in fb_content.lines() {
-                    if let Ok(sig) = serde_json::from_str::<FeedbackSignal>(line.trim()) {
-                        if sig.signal_type == FeedbackSignalType::PrMerged {
-                            merged_prs.insert((sig.repo_owner, sig.repo_name, sig.pull_number));
-                        }
-                    }
+        if self.feedback_file.exists()
+            && let Ok(fb_content) = tokio::fs::read_to_string(&self.feedback_file).await
+        {
+            for line in fb_content.lines() {
+                if let Ok(sig) = serde_json::from_str::<FeedbackSignal>(line.trim())
+                    && sig.signal_type == FeedbackSignalType::PrMerged
+                {
+                    merged_prs.insert((sig.repo_owner, sig.repo_name, sig.pull_number));
                 }
             }
         }
 
-        // 2. Parsuj próbki
+        // 2. Parse the samples
         for line in content.lines() {
             let trimmed = line.trim();
             if trimmed.is_empty() {
                 continue;
             }
             if let Ok(sample) = serde_json::from_str::<TrainingSample>(trimmed) {
-                if let Some(stage) = filter_stage {
-                    if sample.stage != stage {
-                        continue;
-                    }
+                if let Some(stage) = filter_stage
+                    && sample.stage != stage
+                {
+                    continue;
                 }
 
                 let is_merged = merged_prs.contains(&(
@@ -599,7 +599,7 @@ impl DataFlywheel {
         Ok(dpo_samples)
     }
 
-    /// Tworzy archiwum zrzutu Data Flywheel (manifest ze statystykami i surowymi danymi)
+    /// Creates a Data Flywheel dump archive (manifest with statistics and raw data)
     pub async fn create_backup_archive(&self, target_dir: &std::path::Path) -> Result<PathBuf> {
         create_dir_all(target_dir).await?;
         let timestamp = Utc::now().format("%Y%m%d_%H%M%S");
@@ -629,10 +629,7 @@ impl DataFlywheel {
         });
 
         tokio::fs::write(&archive_path, serde_json::to_string_pretty(&dump_payload)?).await?;
-        info!(
-            "📦 Utworzono kopię zapasową Data Flywheel w: {:?}",
-            archive_path
-        );
+        info!("📦 Created Data Flywheel backup at: {:?}", archive_path);
         Ok(archive_path)
     }
 }
@@ -730,7 +727,7 @@ mod tests {
             std::env::temp_dir().join(format!("altanix_flywheel_dpo_test_{}", Uuid::new_v4()));
         let flywheel = DataFlywheel::new(Some(temp_dir.clone()));
 
-        // Nagraj próbkę
+        // Record a sample
         flywheel
             .record_sample(
                 "RustSpaceLab",
@@ -749,7 +746,7 @@ mod tests {
             .await
             .unwrap();
 
-        // Nagraj potwierdzenie zmergowania PR
+        // Record the PR-merged confirmation
         flywheel
             .record_feedback(
                 "RustSpaceLab",
@@ -761,13 +758,13 @@ mod tests {
             .await
             .unwrap();
 
-        // Eksport DPO
+        // DPO export
         let dpo_samples = flywheel.export_dpo(None).await.unwrap();
         assert_eq!(dpo_samples.len(), 1);
         assert!(dpo_samples[0].chosen.contains("zero-copy"));
         assert!(dpo_samples[0].rejected.contains("Box<dyn std::io::Read>"));
 
-        // Tworzenie kopii zapasowej
+        // Create a backup
         let backup_dir = temp_dir.join("backups");
         let archive_path = flywheel.create_backup_archive(&backup_dir).await.unwrap();
         assert!(archive_path.exists());

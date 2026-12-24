@@ -32,10 +32,10 @@ struct JsonRpcResponse {
 }
 
 async fn resolve_diff(args: &Value) -> anyhow::Result<String> {
-    if let Some(diff) = args.get("diff").and_then(|v| v.as_str()) {
-        if !diff.trim().is_empty() {
-            return Ok(diff.to_string());
-        }
+    if let Some(diff) = args.get("diff").and_then(|v| v.as_str())
+        && !diff.trim().is_empty()
+    {
+        return Ok(diff.to_string());
     }
     let repo_path = args
         .get("repo_path")

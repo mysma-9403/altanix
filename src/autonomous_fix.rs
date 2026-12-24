@@ -4,7 +4,7 @@ use sha2::{Digest, Sha256};
 use std::collections::HashSet;
 use std::sync::LazyLock;
 
-/// Reprezentuje wygenerowanego kandydata poprawki (Auto-Fix Patch Candidate)
+/// A generated fix candidate (Auto-Fix Patch Candidate)
 #[derive(Serialize, Deserialize, Clone, Debug, PartialEq, Eq)]
 pub struct FixCandidate {
     pub finding_id: String,
@@ -15,7 +15,7 @@ pub struct FixCandidate {
     pub explanation: String,
 }
 
-/// Etapy zamkniętej pętli weryfikacji łatki (Closed-Loop Patch Verification Stages)
+/// Closed-Loop Patch Verification Stages
 #[derive(Serialize, Deserialize, Clone, Copy, Debug, PartialEq, Eq, Hash)]
 pub enum FixVerificationStage {
     SyntaxAndDelimiters,
@@ -37,20 +37,20 @@ impl FixVerificationStage {
     }
 }
 
-/// Status uruchomienia weryfikacji / reprodukcji w izolowanym runnerze (Page 20 Prompt 6)
-/// Status jest klasyfikowany deterministycznie przez reguły, a nie przez deklarację modelu LLM.
+/// Status of a verification / reproduction run in the isolated runner (Page 20 Prompt 6)
+/// The status is classified deterministically by rules, not by an LLM's own claim.
 #[derive(Serialize, Deserialize, Clone, Copy, Debug, PartialEq, Eq, Hash)]
 #[serde(rename_all = "snake_case")]
 pub enum VerificationRunStatus {
-    /// Weryfikacja wykonawcza nie została jeszcze uruchomiona
+    /// Execution-based verification has not been run yet
     NotRun,
-    /// Wynik niejednoznaczny (np. timeout, crash środowiska, flaky test między powtórzeniami, brak zależności)
+    /// Inconclusive result (e.g. timeout, environment crash, flaky test across repetitions, missing dependencies)
     Inconclusive,
-    /// Problem został deterministycznie odtworzony na kodzie przed łatką (failing test / counterexample)
+    /// The issue was deterministically reproduced on the pre-patch code (failing test / counterexample)
     Reproduced,
-    /// Test uruchomiony poprawnie, ale nie odtworzył zgłaszanego błędu
+    /// The test ran correctly but did not reproduce the reported issue
     NotReproduced,
-    /// Problem odtworzony przed łatką oraz potwierdzono przejście testu regresyjnego po nałożeniu łatki
+    /// The issue was reproduced pre-patch and the regression test was confirmed to pass after applying the patch
     RegressionTested,
 }
 
@@ -67,27 +67,27 @@ impl VerificationRunStatus {
     }
 }
 
-/// Polityka izolacji środowiska wykonawczego Analysis Runnera (Page 13 & 20 Prompt 8)
-/// Definiuje rygorystyczną granicę bezpieczeństwa pomiędzy Control Plane (API) a Ephemeral Sandboxed Runnerem.
+/// Isolation policy for the Analysis Runner execution environment (Page 13 & 20 Prompt 8)
+/// Defines a strict security boundary between the Control Plane (API) and the Ephemeral Sandboxed Runner.
 #[derive(Serialize, Deserialize, Clone, Debug, PartialEq)]
 pub struct RunnerSandboxPolicy {
-    /// Efemeryczny workspace na każde uruchomienie joba, niszczony natychmiast po zakończeniu
+    /// Ephemeral workspace per job run, destroyed immediately after completion
     pub ephemeral_workspace: bool,
-    /// Domyślna blokada ruchu wychodzącego (egress blocked) podczas analizy i testów
+    /// Outbound traffic blocked by default (egress blocked) during analysis and tests
     pub network_egress_blocked: bool,
-    /// Jawna biała lista dozwolonych hostów (domyślnie pusta w fazie wykonywania testów)
+    /// Explicit allowlist of permitted hosts (empty by default during the test execution phase)
     pub allowed_hosts: Vec<String>,
-    /// Limit rdzeni vCPU przydzielonych dla pojedynczego joba
+    /// vCPU core limit allocated to a single job
     pub max_cpu_cores: f32,
-    /// Limit pamięci RAM (w MB) dla kontenera / microVM runnera
+    /// RAM limit (in MB) for the runner container / microVM
     pub max_memory_mb: u64,
-    /// Maksymalny czas wykonania joba (w sekundach) przed wymuszonym przerwaniem (timeout)
+    /// Maximum job execution time (in seconds) before forced termination (timeout)
     pub max_execution_secs: u64,
-    /// Maksymalna liczba procesów potomnych (ochrona przed fork-bombą)
+    /// Maximum number of child processes (fork-bomb protection)
     pub max_processes: u32,
-    /// Automatyczne wycinanie sekretów produkcyjnych ze środowiska uruchomieniowego
+    /// Automatically strip production secrets from the runtime environment
     pub strip_production_secrets: bool,
-    /// Domyślny bezpieczny tryb: łatka jako propozycja wymagająca zatwierdzenia człowieka (human-in-the-loop)
+    /// Safe default: the patch is a proposal requiring human approval (human-in-the-loop)
     pub human_approval_required: bool,
 }
 
@@ -98,9 +98,9 @@ impl Default for RunnerSandboxPolicy {
 }
 
 impl RunnerSandboxPolicy {
-    /// Zwraca domyślną, rygorystyczną politykę produkcyjną (Page 12 & 13):
-    /// efemeryczny workspace, zablokowany egress sieciowy, limity CPU/RAM/czasu/procesów,
-    /// brak sekretów produkcyjnych oraz wymóg zatwierdzenia łatki przez człowieka.
+    /// Returns the default strict production policy (Page 12 & 13):
+    /// ephemeral workspace, blocked network egress, CPU/RAM/time/process limits,
+    /// no production secrets, and mandatory human approval of the patch.
     pub fn default_strict_policy() -> Self {
         Self {
             ephemeral_workspace: true,
@@ -115,7 +115,7 @@ impl RunnerSandboxPolicy {
         }
     }
 
-    /// Weryfikuje czy polityka spełnia minimalne wymogi bezpieczeństwa (Defense-in-Depth)
+    /// Checks that the policy meets the minimum security requirements (Defense-in-Depth)
     pub fn validate_security_invariants(&self) -> Result<(), String> {
         if !self.ephemeral_workspace {
             return Err(
@@ -162,7 +162,7 @@ impl RunnerSandboxPolicy {
     }
 }
 
-/// Wejściowy opis przebiegu uruchomienia testu / weryfikacji w izolowanym runnerze
+/// Input describing a test / verification run in the isolated runner
 #[derive(Serialize, Deserialize, Clone, Debug)]
 pub struct SandboxExecutionInput {
     pub command: String,
@@ -170,15 +170,15 @@ pub struct SandboxExecutionInput {
     pub elapsed_secs: u64,
     pub memory_used_mb: u64,
     pub spawned_processes: u32,
-    /// Kody wyjścia na kodzie przed łatką (powtórzenia dla wykrycia flaky testów; niezerowy = błąd odtworzony)
+    /// Exit codes on the pre-patch code (repeated to detect flaky tests; non-zero = issue reproduced)
     pub pre_patch_exit_codes: Vec<i32>,
-    /// Kody wyjścia na kodzie po nałożeniu łatki (0 = test przeszedł)
+    /// Exit codes on the patched code (0 = test passed)
     pub post_patch_exit_codes: Vec<i32>,
     pub crashed_or_killed: bool,
     pub raw_stdout_stderr: String,
 }
 
-/// Wynik pojedynczego przebiegu weryfikacji w `IsolatedVerificationRunner`
+/// Result of a single verification run in `IsolatedVerificationRunner`
 #[derive(Serialize, Deserialize, Clone, Debug, PartialEq, Eq)]
 pub struct SandboxExecutionResult {
     pub status: VerificationRunStatus,
@@ -190,7 +190,7 @@ pub struct SandboxExecutionResult {
     pub failure_mode: Option<String>,
 }
 
-/// Kryptograficznie podpisane potwierdzenie zweryfikowanej łatki (Verified Fix Receipt)
+/// Cryptographically signed confirmation of a verified patch (Verified Fix Receipt)
 #[derive(Serialize, Deserialize, Clone, Debug, PartialEq, Eq)]
 pub struct FixVerificationReceipt {
     pub finding_id: String,
@@ -202,9 +202,9 @@ pub struct FixVerificationReceipt {
     pub new_regressions_count: usize,
     pub patch_sha256: String,
     pub github_suggestion_block: String,
-    /// Czy zatwierdzenie łatki wymaga człowieka (domyślny bezpieczny tryb: true)
+    /// Whether the patch requires human approval (safe default: true)
     pub human_approval_required: bool,
-    /// Czy łatka została zweryfikowana zgodnie z polityką izolowanego środowiska (RunnerSandboxPolicy)
+    /// Whether the patch was verified under the isolated-environment policy (RunnerSandboxPolicy)
     pub sandbox_verified: bool,
 }
 
@@ -230,10 +230,10 @@ static SECRET_REDACTION_RE: LazyLock<Regex> = LazyLock::new(|| {
     .unwrap()
 });
 
-/// Izolowany Runner Weryfikacyjny (Page 13 & 20 Prompt 6 & 8)
-/// Weryfikuje uruchomienia testów i łatek względem `RunnerSandboxPolicy`, redaguje sekrety z logów,
-/// obsługuje negatywne scenariusze (timeout, crash, flaky test, nadmiarowe logi) oraz klasyfikuje
-/// `VerificationRunStatus` deterministycznie na podstawie reguł, a nie deklaracji LLM.
+/// Isolated Verification Runner (Page 13 & 20 Prompt 6 & 8)
+/// Validates test and patch runs against `RunnerSandboxPolicy`, redacts secrets from logs,
+/// handles negative scenarios (timeout, crash, flaky test, oversized logs) and classifies
+/// `VerificationRunStatus` deterministically from rules rather than LLM claims.
 #[derive(Clone, Debug)]
 pub struct IsolatedVerificationRunner {
     pub policy: RunnerSandboxPolicy,
@@ -260,7 +260,7 @@ impl IsolatedVerificationRunner {
         self
     }
 
-    /// Redaguje sekrety, tokeny API, klucze prywatne i nagłówki autoryzacyjne ze strumienia logów
+    /// Redacts secrets, API tokens, private keys and authorization headers from the log stream
     pub fn redact_sensitive_logs(raw_logs: &str) -> String {
         let redacted = SECRET_REDACTION_RE.replace_all(raw_logs, "[REDACTED_SECRET]");
         redacted
@@ -278,7 +278,7 @@ impl IsolatedVerificationRunner {
             )
     }
 
-    /// Obcina zbyt długie logi do bezpiecznego limitu bajtów po uprzedniej redakcji sekretów
+    /// Truncates oversized logs to a safe byte limit after redacting secrets
     pub fn sanitize_and_truncate_logs(&self, raw_logs: &str) -> (String, bool) {
         let redacted = Self::redact_sensitive_logs(raw_logs);
         if redacted.len() > self.max_log_bytes {
@@ -297,13 +297,13 @@ impl IsolatedVerificationRunner {
         }
     }
 
-    /// Deterministycznie ocenia przebieg uruchomienia weryfikacyjnego względem `RunnerSandboxPolicy`
-    /// i wyznacza `VerificationRunStatus` na podstawie twardych reguł (bez udziału ocen LLM).
+    /// Deterministically evaluates a verification run against `RunnerSandboxPolicy`
+    /// and derives `VerificationRunStatus` from hard rules (no LLM judgement involved).
     pub fn evaluate_run(&self, input: &SandboxExecutionInput) -> SandboxExecutionResult {
         let (sanitized_logs, log_truncated) =
             self.sanitize_and_truncate_logs(&input.raw_stdout_stderr);
 
-        // 1. Walidacja inwariantów samej polityki
+        // 1. Validate the invariants of the policy itself
         if let Err(policy_err) = self.policy.validate_security_invariants() {
             return SandboxExecutionResult {
                 status: VerificationRunStatus::Inconclusive,
@@ -316,7 +316,7 @@ impl IsolatedVerificationRunner {
             };
         }
 
-        // 2. Blokada niedozwolonego ruchu sieciowego (Network Egress Policy)
+        // 2. Block disallowed network traffic (Network Egress Policy)
         if let Some(ref host) = input.requested_network_host {
             let host_allowed = !self.policy.network_egress_blocked
                 || self
@@ -340,7 +340,7 @@ impl IsolatedVerificationRunner {
             }
         }
 
-        // 3. Sprawdzenie przekroczenia czasu wykonania (Timeout)
+        // 3. Check for exceeded execution time (Timeout)
         if input.elapsed_secs > self.policy.max_execution_secs {
             return SandboxExecutionResult {
                 status: VerificationRunStatus::Inconclusive,
@@ -356,7 +356,7 @@ impl IsolatedVerificationRunner {
             };
         }
 
-        // 4. Sprawdzenie limitu pamięci RAM i liczby procesów
+        // 4. Check the RAM and process-count limits
         if input.memory_used_mb > self.policy.max_memory_mb {
             return SandboxExecutionResult {
                 status: VerificationRunStatus::Inconclusive,
@@ -387,7 +387,7 @@ impl IsolatedVerificationRunner {
             };
         }
 
-        // 5. Sprawdzenie awarii / crashu runnera
+        // 5. Check for a runner failure / crash
         if input.crashed_or_killed {
             return SandboxExecutionResult {
                 status: VerificationRunStatus::Inconclusive,
@@ -403,7 +403,7 @@ impl IsolatedVerificationRunner {
             };
         }
 
-        // 6. Jeśli nie wykonano żadnego przebiegu testowego -> NotRun
+        // 6. If no test run was executed at all -> NotRun
         if input.pre_patch_exit_codes.is_empty() && input.post_patch_exit_codes.is_empty() {
             return SandboxExecutionResult {
                 status: VerificationRunStatus::NotRun,
@@ -416,7 +416,7 @@ impl IsolatedVerificationRunner {
             };
         }
 
-        // 7. Detekcja niestabilnych testów (Flaky Test Detection across repetitions)
+        // 7. Flaky test detection across repetitions
         let pre_all_failed = !input.pre_patch_exit_codes.is_empty()
             && input.pre_patch_exit_codes.iter().all(|&code| code != 0);
         let pre_all_passed = !input.pre_patch_exit_codes.is_empty()
@@ -446,7 +446,7 @@ impl IsolatedVerificationRunner {
             };
         }
 
-        // 8. Deterministyczna klasyfikacja statusu weryfikacji wg reguł (Page 20 Prompt 6)
+        // 8. Deterministic rule-based classification of the verification status (Page 20 Prompt 6)
         if pre_all_failed && post_all_passed {
             SandboxExecutionResult {
                 status: VerificationRunStatus::RegressionTested,
@@ -494,8 +494,8 @@ impl IsolatedVerificationRunner {
     }
 }
 
-/// Silnik Autonomicznych Poprawek i Zamkniętej Pętli Weryfikacji (Autonomous Fix Engine)
-/// Realizuje potok:
+/// Autonomous Fix Engine with closed-loop verification
+/// Implements the pipeline:
 /// `Detect Vulnerability -> Generate Patch -> Syntax & Delimiter Check -> Static Re-Analysis (Before vs After) -> Compare & Verify -> Issue Verified Fix Receipt`
 #[derive(Clone, Debug, Default)]
 pub struct AutonomousFixEngine {
@@ -516,8 +516,8 @@ impl AutonomousFixEngine {
         }
     }
 
-    /// Syntetyzuje deterministyczną łatkę dla wykrytej podatności i weryfikuje ją w zamkniętej pętli.
-    /// Można wywołać zarówno jako metodę `&self`, jak i funkcję powiązaną.
+    /// Synthesizes a deterministic patch for a detected vulnerability and verifies it in a closed loop.
+    /// Available both as an `&self` method and as an associated function.
     pub fn synthesize_and_verify_fix(
         rule_id: &str,
         file_path: &str,
@@ -527,7 +527,7 @@ impl AutonomousFixEngine {
         engine.synthesize_and_verify(rule_id, file_path, vulnerable_snippet)
     }
 
-    /// Wersja metodowa `synthesize_and_verify` dla instancji `AutonomousFixEngine`
+    /// Method form of `synthesize_and_verify` for an `AutonomousFixEngine` instance
     pub fn synthesize_and_verify(
         &self,
         rule_id: &str,
@@ -539,7 +539,7 @@ impl AutonomousFixEngine {
         Some((candidate, receipt))
     }
 
-    /// Generuje kandydata poprawki na podstawie `rule_id`, ścieżki pliku i podatnego fragmentu kodu
+    /// Generates a fix candidate from the `rule_id`, file path and vulnerable code snippet
     pub fn synthesize_candidate(
         &self,
         rule_id: &str,
@@ -562,14 +562,14 @@ impl AutonomousFixEngine {
         );
 
         // 1. Tokio / Sync Mutex held across .await
-        if rule_upper.contains("MUTEX")
+        if (rule_upper.contains("MUTEX")
             || rule_upper.contains("AWAIT")
             || rule_upper.contains("DEADLOCK")
             || rule_upper.contains("LOCK")
-            || Self::detect_mutex_across_await(vulnerable_snippet)
+            || Self::detect_mutex_across_await(vulnerable_snippet))
+            && let Some(patched) = Self::synthesize_mutex_across_await_fix(vulnerable_snippet)
         {
-            if let Some(patched) = Self::synthesize_mutex_across_await_fix(vulnerable_snippet) {
-                return Some(FixCandidate {
+            return Some(FixCandidate {
                     finding_id,
                     rule_id: rule_id.to_string(),
                     file_path: file_path.to_string(),
@@ -577,18 +577,17 @@ impl AutonomousFixEngine {
                     patched_code: patched,
                     explanation: "Refactored mutex lock acquisition into isolated lexical scopes `{ ... }` so the lock guard is dropped before the `.await` suspension point, preventing Tokio worker starvation and deadlocks.".to_string(),
                 });
-            }
         }
 
         // 2. Unbounded MPSC Channel OOM
-        if rule_upper.contains("UNBOUNDED")
+        if (rule_upper.contains("UNBOUNDED")
             || rule_upper.contains("CHANNEL")
             || rule_upper.contains("OOM")
             || rule_upper.contains("BACKPRESSURE")
-            || Self::detect_unbounded_channel(vulnerable_snippet)
+            || Self::detect_unbounded_channel(vulnerable_snippet))
+            && let Some(patched) = Self::synthesize_unbounded_channel_fix(vulnerable_snippet)
         {
-            if let Some(patched) = Self::synthesize_unbounded_channel_fix(vulnerable_snippet) {
-                return Some(FixCandidate {
+            return Some(FixCandidate {
                     finding_id,
                     rule_id: rule_id.to_string(),
                     file_path: file_path.to_string(),
@@ -596,18 +595,17 @@ impl AutonomousFixEngine {
                     patched_code: patched,
                     explanation: "Replaced unbounded `mpsc::unbounded_channel()` / `UnboundedSender` with bounded `mpsc::channel(1024)` to enforce explicit backpressure and prevent Out-Of-Memory (OOM) heap exhaustion under load.".to_string(),
                 });
-            }
         }
 
         // 3. SQL Migration Table Lock (ALTER TABLE ... ADD COLUMN ... NOT NULL without DEFAULT)
-        if rule_upper.contains("MIGRATION")
+        if (rule_upper.contains("MIGRATION")
             || rule_upper.contains("SQL")
             || rule_upper.contains("ALTER_TABLE")
             || rule_upper.contains("TABLE_LOCK")
-            || Self::detect_unsafe_sql_migration(vulnerable_snippet)
+            || Self::detect_unsafe_sql_migration(vulnerable_snippet))
+            && let Some(patched) = Self::synthesize_sql_migration_fix(vulnerable_snippet)
         {
-            if let Some(patched) = Self::synthesize_sql_migration_fix(vulnerable_snippet) {
-                return Some(FixCandidate {
+            return Some(FixCandidate {
                     finding_id,
                     rule_id: rule_id.to_string(),
                     file_path: file_path.to_string(),
@@ -615,18 +613,17 @@ impl AutonomousFixEngine {
                     patched_code: patched,
                     explanation: "Added a safe `DEFAULT` clause to `ALTER TABLE ... ADD COLUMN ... NOT NULL` so PostgreSQL/MySQL can execute a fast metadata-only column addition without acquiring a long-lived blocking table rewrite lock.".to_string(),
                 });
-            }
         }
 
         // 4. Architectural Drift (direct PostgresConnection / sqlx / DB driver in domain)
-        if rule_upper.contains("ARCH")
+        if (rule_upper.contains("ARCH")
             || rule_upper.contains("DRIFT")
             || rule_upper.contains("DOMAIN")
             || rule_upper.contains("DIP")
-            || Self::detect_architectural_drift(file_path, vulnerable_snippet)
+            || Self::detect_architectural_drift(file_path, vulnerable_snippet))
+            && let Some(patched) = Self::synthesize_architectural_drift_fix(vulnerable_snippet)
         {
-            if let Some(patched) = Self::synthesize_architectural_drift_fix(vulnerable_snippet) {
-                return Some(FixCandidate {
+            return Some(FixCandidate {
                     finding_id,
                     rule_id: rule_id.to_string(),
                     file_path: file_path.to_string(),
@@ -634,13 +631,12 @@ impl AutonomousFixEngine {
                     patched_code: patched,
                     explanation: "Decoupled domain layer from direct `PostgresConnection` / infrastructure database driver by introducing a pure domain `Repository` trait abstraction (Dependency Inversion Principle).".to_string(),
                 });
-            }
         }
 
         None
     }
 
-    /// Syntetyzer 1: Izoluje blokadę Mutex w bloku `{ let guard = lock.lock().await; ... }` przed i po punkcie `.await`
+    /// Synthesizer 1: Isolates the mutex lock in a `{ let guard = lock.lock().await; ... }` block before and after the `.await` point
     pub fn synthesize_mutex_across_await_fix(snippet: &str) -> Option<String> {
         if !Self::detect_mutex_across_await(snippet) {
             return None;
@@ -786,8 +782,8 @@ impl AutonomousFixEngine {
         Some(output_lines.join("\n"))
     }
 
-    /// Syntetyzer 2: Zamienia `mpsc::unbounded_channel()` / `UnboundedSender` / `UnboundedReceiver`
-    /// na ograniczony kanał `mpsc::channel(1024)` z obsługą backpressure
+    /// Synthesizer 2: Replaces `mpsc::unbounded_channel()` / `UnboundedSender` / `UnboundedReceiver`
+    /// with a bounded `mpsc::channel(1024)` that applies backpressure
     pub fn synthesize_unbounded_channel_fix(snippet: &str) -> Option<String> {
         if !Self::detect_unbounded_channel(snippet) {
             return None;
@@ -825,8 +821,8 @@ impl AutonomousFixEngine {
         }
     }
 
-    /// Syntetyzer 3: Zamienia blokującą migrację `ALTER TABLE ... ADD COLUMN ... NOT NULL` (bez `DEFAULT`)
-    /// na bezpieczną migrację zero-downtime z klauzulą `DEFAULT`
+    /// Synthesizer 3: Replaces a blocking `ALTER TABLE ... ADD COLUMN ... NOT NULL` migration (without `DEFAULT`)
+    /// with a safe zero-downtime migration that includes a `DEFAULT` clause
     pub fn synthesize_sql_migration_fix(snippet: &str) -> Option<String> {
         if !Self::detect_unsafe_sql_migration(snippet) {
             return None;
@@ -874,8 +870,8 @@ impl AutonomousFixEngine {
         }
     }
 
-    /// Syntetyzer 4: Generuje abstrakcję repozytorium (trait `DomainRepository`) eliminującą bezpośrednie użycie
-    /// `PostgresConnection` / `sqlx` w warstwie domenowej
+    /// Synthesizer 4: Generates a repository abstraction (`DomainRepository` trait) that removes direct use of
+    /// `PostgresConnection` / `sqlx` in the domain layer
     pub fn synthesize_architectural_drift_fix(snippet: &str) -> Option<String> {
         if !Self::detect_architectural_drift("src/domain/service.rs", snippet) {
             return None;
@@ -935,12 +931,12 @@ impl AutonomousFixEngine {
         }
     }
 
-    /// Weryfikuje kandydata poprawki w 4-etapowej zamkniętej pętli (Closed-Loop Patch Verification)
-    /// oraz weryfikuje zgodność z polityką `RunnerSandboxPolicy`:
-    /// 1. `SyntaxAndDelimiters`: Zbalansowane nawiasy `{}`, `()`, `[]` i brak wiszących operatorów / błędów składni.
-    /// 2. `TargetIssueEliminated`: Statyczna re-analiza potwierdzająca redukcję błędów (`after_issue_count < before_issue_count`).
-    /// 3. `ZeroNewRegressionsIntroduced`: Sprawdzenie, że łatka nie wprowadziła nowych klas błędów (`new_regressions_count == 0`).
-    /// 4. `ArchitecturalInvariantsPreserved`: Sprawdzenie inwariantów architektonicznych i czystości warstwy.
+    /// Verifies a fix candidate in a 4-stage closed loop (Closed-Loop Patch Verification)
+    /// and checks compliance with the `RunnerSandboxPolicy`:
+    /// 1. `SyntaxAndDelimiters`: balanced `{}`, `()`, `[]` delimiters, no trailing operators / syntax errors.
+    /// 2. `TargetIssueEliminated`: static re-analysis confirming the issue count dropped (`after_issue_count < before_issue_count`).
+    /// 3. `ZeroNewRegressionsIntroduced`: the patch introduced no new issue classes (`new_regressions_count == 0`).
+    /// 4. `ArchitecturalInvariantsPreserved`: architectural invariants and layer purity are preserved.
     pub fn verify_candidate(&self, candidate: &FixCandidate) -> FixVerificationReceipt {
         let mut stages_passed = Vec::new();
         let mut failure_reason = None;
@@ -1061,7 +1057,7 @@ impl AutonomousFixEngine {
         }
     }
 
-    /// Sprawdza zbalansowanie nawiasów `{}`, `()`, `[]`, cudzysłowów oraz brak wiszących operatorów
+    /// Checks that `{}`, `()`, `[]` delimiters and quotes are balanced and that there are no trailing operators
     pub fn check_syntax_and_delimiters(file_path: &str, code: &str) -> Result<(), String> {
         let trimmed = code.trim();
         if trimmed.is_empty() {
@@ -1138,7 +1134,7 @@ impl AutonomousFixEngine {
         Ok(())
     }
 
-    /// Statyczny detektor problemów używany przed i po nałożeniu łatki (Static Re-Analysis)
+    /// Static issue detector run before and after applying the patch (Static Re-Analysis)
     pub fn scan_static_issues(file_path: &str, code: &str) -> Vec<String> {
         let mut issues = Vec::new();
 
@@ -1187,7 +1183,7 @@ impl AutonomousFixEngine {
         Ok(())
     }
 
-    /// Wykrywa trzymanie blokady Mutex przez punkt zawieszenia `.await` w tym samym zasięgu leksykalnym
+    /// Detects a mutex guard held across an `.await` suspension point within the same lexical scope
     pub fn detect_mutex_across_await(code: &str) -> bool {
         let mut lock_scope_depth: Option<i32> = None;
         let mut current_depth: i32 = 0;
@@ -1222,17 +1218,17 @@ impl AutonomousFixEngine {
             }
 
             current_depth -= closes;
-            if let Some(lock_depth) = lock_scope_depth {
-                if current_depth < lock_depth {
-                    lock_scope_depth = None;
-                }
+            if let Some(lock_depth) = lock_scope_depth
+                && current_depth < lock_depth
+            {
+                lock_scope_depth = None;
             }
         }
 
         false
     }
 
-    /// Wykrywa użycie nieograniczonego kanału MPSC (`unbounded_channel` / `UnboundedSender`)
+    /// Detects use of an unbounded MPSC channel (`unbounded_channel` / `UnboundedSender`)
     pub fn detect_unbounded_channel(code: &str) -> bool {
         for raw_line in code.lines() {
             let line = raw_line.trim_start_matches('+').trim();
@@ -1249,7 +1245,7 @@ impl AutonomousFixEngine {
         false
     }
 
-    /// Wykrywa blokującą migrację SQL `ALTER TABLE ... ADD COLUMN ... NOT NULL` bez `DEFAULT`
+    /// Detects a blocking `ALTER TABLE ... ADD COLUMN ... NOT NULL` SQL migration without `DEFAULT`
     pub fn detect_unsafe_sql_migration(code: &str) -> bool {
         for raw_line in code.lines() {
             let line = raw_line.trim_start_matches('+').trim();
@@ -1268,7 +1264,7 @@ impl AutonomousFixEngine {
         false
     }
 
-    /// Wykrywa dryf architektoniczny (bezpośrednie użycie `PostgresConnection` / `sqlx` w domenie)
+    /// Detects architectural drift (direct use of `PostgresConnection` / `sqlx` in the domain layer)
     pub fn detect_architectural_drift(file_path: &str, code: &str) -> bool {
         let is_domain_context = file_path.contains("domain")
             || file_path.contains("core")

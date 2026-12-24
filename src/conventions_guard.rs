@@ -41,10 +41,10 @@ static I18N_HELPER_REGEX: LazyLock<Regex> = LazyLock::new(|| {
 pub struct ConventionsGuard;
 
 impl ConventionsGuard {
-    /// Deterministycznie sprawdza spójność z konwencjami projektu:
-    /// 1) brakujące klucze tłumaczeń i18n między językami oraz hardkodowane teksty UI,
-    /// 2) pomijanie istniejących reużywalnych komponentów UI / tokenów designu,
-    /// 3) naruszenia warstwowych wzorców architektonicznych (np. HTTP/SQL prosto w widoku UI).
+    /// Deterministically checks consistency with project conventions:
+    /// 1) i18n translation keys missing between locales and hardcoded UI strings,
+    /// 2) existing reusable UI components / design tokens being bypassed,
+    /// 3) violations of layered architecture patterns (e.g. HTTP/SQL directly in a UI view).
     pub fn analyze_diff(
         files: &[FileDiff],
         repo_context: Option<&RepoContext>,
@@ -115,7 +115,7 @@ impl ConventionsGuard {
     ) -> Vec<InlineComment> {
         let mut comments = Vec::new();
 
-        // Zbieramy wszystkie pliki tłumaczeń w grupie (z diffa + z RepoContext)
+        // Collect all translation files per group (from the diff + from RepoContext)
         let mut group_siblings: BTreeMap<String, BTreeSet<String>> = BTreeMap::new();
         for f in files {
             if Self::is_translation_data_file(&f.new_path) {
@@ -136,7 +136,7 @@ impl ConventionsGuard {
             }
         }
 
-        // Wyciągamy dodane klucze z każdego pliku tłumaczeń w PR
+        // Extract the added keys from every translation file in the PR
         let mut added_keys_by_file: BTreeMap<String, Vec<(String, usize)>> = BTreeMap::new();
         for f in files {
             if f.is_deleted || !Self::is_translation_data_file(&f.new_path) {
@@ -148,11 +148,11 @@ impl ConventionsGuard {
                     if line.origin != '+' {
                         continue;
                     }
-                    if let Some(caps) = JSON_KEY_REGEX.captures(&line.content) {
-                        if let Some(m) = caps.get(1) {
-                            let key = m.as_str().to_string();
-                            keys.push((key, line.new_lineno.unwrap_or(1)));
-                        }
+                    if let Some(caps) = JSON_KEY_REGEX.captures(&line.content)
+                        && let Some(m) = caps.get(1)
+                    {
+                        let key = m.as_str().to_string();
+                        keys.push((key, line.new_lineno.unwrap_or(1)));
                     }
                 }
             }
@@ -192,13 +192,25 @@ impl ConventionsGuard {
 
             if !missing_summary.is_empty() {
                 let first_line = added[0].1;
+                let missing_label = Self::loc_text(
+                    language,
+                    "brak w".to_string(),
+                    "fehlt in".to_string(),
+                    "missing in".to_string(),
+                );
                 let missing_items: Vec<String> = missing_summary
                     .iter()
                     .take(5)
-                    .map(|(k, locs)| format!("`{}` -> brak w: {}", k, locs.join(", ")))
+                    .map(|(k, locs)| format!("`{}` -> {}: {}", k, missing_label, locs.join(", ")))
                     .collect();
                 let extra = if missing_summary.len() > 5 {
-                    format!(" (+{} kolejnych)", missing_summary.len() - 5)
+                    let rest = missing_summary.len() - 5;
+                    Self::loc_text(
+                        language,
+                        format!(" (+{rest} kolejnych)"),
+                        format!(" (+{rest} weitere)"),
+                        format!(" (+{rest} more)"),
+                    )
                 } else {
                     String::new()
                 };
@@ -299,7 +311,7 @@ impl ConventionsGuard {
         if alpha_count < 2 {
             return false;
         }
-        // Odrzuć techniczne identyfikatory typu snake_case bez spacji
+        // Reject technical identifiers such as snake_case without spaces
         if !trimmed.contains(' ')
             && (trimmed.contains('_')
                 || trimmed
@@ -368,55 +380,55 @@ impl ConventionsGuard {
                             })
                         });
 
-                    if let Some(literal) = text_opt {
-                        if Self::looks_like_user_copy(&literal) {
-                            per_file_count += 1;
-                            let ln = line.new_lineno.unwrap_or(1);
-                            let reasoning = Self::loc_text(
-                                language,
-                                format!(
-                                    "Repozytorium używa i18n ({}), a nowa linia w UI zawiera tekst wpisany na sztywno: \"{}\".",
-                                    locale_hint, literal
-                                ),
-                                format!(
-                                    "Das Projekt verwendet i18n ({}), aber die neue UI-Zeile enthält einen hartkodierten Text: \"{}\".",
-                                    locale_hint, literal
-                                ),
-                                format!(
-                                    "Repository uses i18n ({}), yet new UI line hardcodes user-visible string \"{}\".",
-                                    locale_hint, literal
-                                ),
-                            );
-                            let body = Self::loc_text(
-                                language,
-                                format!(
-                                    "🌍 **Hardkodowany tekst UI zamiast tłumaczenia i18n:**\nTekst `\"{}\"` został wpisany na sztywno, mimo że projekt korzysta z `{}`. Przenieś go do klucza tłumaczeń dla wszystkich obsługiwanych języków.",
-                                    literal, locale_hint
-                                ),
-                                format!(
-                                    "🌍 **Hartkodierter UI-Text statt i18n-Übersetzung:**\n`\"{}\"` ist fest im Code hinterlegt, obwohl das Projekt `{}` nutzt. Bitte als Übersetzungsschlüssel für alle Sprachen auslagern.",
-                                    literal, locale_hint
-                                ),
-                                format!(
-                                    "🌍 **Hardcoded UI string instead of project i18n:**\n`\"{}\"` is hardcoded even though this repository uses `{}`. Extract it into locale files across all supported languages.",
-                                    literal, locale_hint
-                                ),
-                            );
-                            comments.push(InlineComment {
-                                file_path: f.new_path.clone(),
-                                start_line: ln,
-                                end_line: ln,
-                                category: CommentCategory::I18n,
-                                severity: Severity::Medium,
-                                confidence_score: 0.86,
-                                cwe_id: None,
-                                cve_or_ghsa_id: None,
-                                reasoning_chain: reasoning,
-                                comment_body: body,
-                                suggested_code_replacement: None,
-                                source: FindingSource::Convention,
-                            });
-                        }
+                    if let Some(literal) = text_opt
+                        && Self::looks_like_user_copy(&literal)
+                    {
+                        per_file_count += 1;
+                        let ln = line.new_lineno.unwrap_or(1);
+                        let reasoning = Self::loc_text(
+                            language,
+                            format!(
+                                "Repozytorium używa i18n ({}), a nowa linia w UI zawiera tekst wpisany na sztywno: \"{}\".",
+                                locale_hint, literal
+                            ),
+                            format!(
+                                "Das Projekt verwendet i18n ({}), aber die neue UI-Zeile enthält einen hartkodierten Text: \"{}\".",
+                                locale_hint, literal
+                            ),
+                            format!(
+                                "Repository uses i18n ({}), yet new UI line hardcodes user-visible string \"{}\".",
+                                locale_hint, literal
+                            ),
+                        );
+                        let body = Self::loc_text(
+                            language,
+                            format!(
+                                "🌍 **Hardkodowany tekst UI zamiast tłumaczenia i18n:**\nTekst `\"{}\"` został wpisany na sztywno, mimo że projekt korzysta z `{}`. Przenieś go do klucza tłumaczeń dla wszystkich obsługiwanych języków.",
+                                literal, locale_hint
+                            ),
+                            format!(
+                                "🌍 **Hartkodierter UI-Text statt i18n-Übersetzung:**\n`\"{}\"` ist fest im Code hinterlegt, obwohl das Projekt `{}` nutzt. Bitte als Übersetzungsschlüssel für alle Sprachen auslagern.",
+                                literal, locale_hint
+                            ),
+                            format!(
+                                "🌍 **Hardcoded UI string instead of project i18n:**\n`\"{}\"` is hardcoded even though this repository uses `{}`. Extract it into locale files across all supported languages.",
+                                literal, locale_hint
+                            ),
+                        );
+                        comments.push(InlineComment {
+                            file_path: f.new_path.clone(),
+                            start_line: ln,
+                            end_line: ln,
+                            category: CommentCategory::I18n,
+                            severity: Severity::Medium,
+                            confidence_score: 0.86,
+                            cwe_id: None,
+                            cve_or_ghsa_id: None,
+                            reasoning_chain: reasoning,
+                            comment_body: body,
+                            suggested_code_replacement: None,
+                            source: FindingSource::Convention,
+                        });
                     }
                 }
             }
@@ -648,7 +660,7 @@ impl ConventionsGuard {
         if !Self::is_ui_source_file(path) {
             return false;
         }
-        // Wykluczamy warstwy danych/logiki, jeśli leżą pod podobnym prefiksem
+        // Exclude data/logic layers that live under a similar prefix
         if lower.contains("/repositories/")
             || lower.contains("/repository/")
             || lower.contains("/services/")

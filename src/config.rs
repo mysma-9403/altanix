@@ -7,6 +7,7 @@
 use anyhow::{Context, Result};
 use serde::Deserialize;
 use std::path::{Path, PathBuf};
+use tracing::warn;
 
 pub const CONFIG_FILE_CANDIDATES: &[&str] = &[
     ".altanix.yml",
@@ -154,6 +155,86 @@ pub struct LoadedConfig {
     pub path: PathBuf,
 }
 
+const KNOWN_KEYS: &[(&str, &[&str])] = &[
+    ("language", &[]),
+    ("min_confidence", &[]),
+    ("fail_on", &[]),
+    ("request_changes_on", &[]),
+    ("ignore", &[]),
+    ("rules", &[]),
+    ("guidelines", &[]),
+    (
+        "llm",
+        &[
+            "provider",
+            "model",
+            "base_url",
+            "api_key_env",
+            "timeout_secs",
+        ],
+    ),
+    ("stages", &["triage", "review", "security", "docs", "tests"]),
+    ("max_diff_chars", &[]),
+    ("max_comments", &[]),
+];
+
+fn edit_distance(a: &str, b: &str) -> usize {
+    let a: Vec<char> = a.chars().collect();
+    let b: Vec<char> = b.chars().collect();
+    let mut prev: Vec<usize> = (0..=b.len()).collect();
+    for (i, ca) in a.iter().enumerate() {
+        let mut cur = vec![i + 1];
+        for (j, cb) in b.iter().enumerate() {
+            let cost = usize::from(ca != cb);
+            cur.push((prev[j] + cost).min(prev[j + 1] + 1).min(cur[j] + 1));
+        }
+        prev = cur;
+    }
+    prev[b.len()]
+}
+
+/// Keys in the configuration text that Altanix does not know, each with a
+/// "did you mean" hint when a known key is close. Unknown keys are ignored by
+/// the parser, so a typo would otherwise silently disable a setting.
+pub fn unknown_keys(text: &str) -> Vec<String> {
+    let Ok(serde_yaml_ng::Value::Mapping(root)) =
+        serde_yaml_ng::from_str::<serde_yaml_ng::Value>(text)
+    else {
+        return Vec::new();
+    };
+    let mut unknown = Vec::new();
+    let mut check = |path: &str, key: &str, known: &[&str]| {
+        if known.contains(&key) {
+            return;
+        }
+        let full = if path.is_empty() {
+            key.to_string()
+        } else {
+            format!("{path}.{key}")
+        };
+        let hint = known
+            .iter()
+            .filter(|k| edit_distance(k, key) <= 2)
+            .min_by_key(|k| edit_distance(k, key))
+            .map(|k| format!(" (did you mean `{k}`?)"))
+            .unwrap_or_default();
+        unknown.push(format!("`{full}`{hint}"));
+    };
+    let top: Vec<&str> = KNOWN_KEYS.iter().map(|(k, _)| *k).collect();
+    for (key, value) in &root {
+        let Some(key) = key.as_str() else { continue };
+        check("", key, &top);
+        if let Some((_, nested)) = KNOWN_KEYS.iter().find(|(k, n)| *k == key && !n.is_empty())
+            && let serde_yaml_ng::Value::Mapping(map) = value
+        {
+            for sub in map.keys().filter_map(|k| k.as_str()) {
+                check(key, sub, nested);
+            }
+        }
+    }
+    unknown
+}
+
 /// Parses configuration text.
 pub fn parse(text: &str) -> Result<FileConfig> {
     if text.trim().is_empty() {
@@ -186,6 +267,9 @@ pub fn load_from_dir(dir: &Path) -> Result<Option<LoadedConfig>> {
             let text = std::fs::read_to_string(&path)
                 .with_context(|| format!("cannot read {}", path.display()))?;
             let config = parse(&text).with_context(|| format!("in {}", path.display()))?;
+            for key in unknown_keys(&text) {
+                warn!("{}: unknown setting {key} is ignored", path.display());
+            }
             return Ok(Some(LoadedConfig { config, path }));
         }
     }
@@ -195,6 +279,26 @@ pub fn load_from_dir(dir: &Path) -> Result<Option<LoadedConfig>> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn unknown_keys_are_reported_with_hints() {
+        let text = "min_confidance: 0.9\nllm:\n  modle: x\n  base_url: http://h\nstages:\n  tests: false\nextra: 1\n";
+        let keys = unknown_keys(text);
+        assert_eq!(
+            keys,
+            vec![
+                "`min_confidance` (did you mean `min_confidence`?)".to_string(),
+                "`llm.modle` (did you mean `model`?)".to_string(),
+                "`extra`".to_string(),
+            ]
+        );
+        assert!(
+            unknown_keys(EXAMPLE_CONFIG).is_empty(),
+            "the template must only use known keys"
+        );
+        assert!(unknown_keys("").is_empty());
+        assert!(unknown_keys("- a list").is_empty());
+    }
 
     #[test]
     fn parses_partial_config() {

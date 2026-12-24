@@ -10,7 +10,7 @@ fn default_rule_owner() -> String {
 }
 
 /// Graduated rollout mode for architectural contract rules (page 9:
-/// "Tryb observe-only, warning i enforce; nigdy nie blokuj zespołów bez okresu obserwacji").
+/// "observe-only, warning and enforce modes; never block teams without an observation period").
 #[derive(Serialize, Deserialize, Clone, Copy, Debug, PartialEq, Eq, Hash, Default)]
 pub enum EnforcementMode {
     #[serde(alias = "observe-only", alias = "observe_only", alias = "OBSERVE_ONLY")]
@@ -220,7 +220,7 @@ impl ArchitecturalFact {
 }
 
 /// Audited history record of accepted, dismissed, or waived findings in repository memory
-/// (Section 10, page 12: "historia zaakceptowanych i odrzuconych findingów z powodem").
+/// (Section 10, page 12: "history of accepted and dismissed findings with the reason").
 #[derive(Serialize, Deserialize, Clone, Debug, PartialEq, Eq)]
 pub struct FindingDecisionHistory {
     pub finding_id: String,
@@ -703,10 +703,10 @@ impl ContractHierarchy {
     /// - Exception keys: `rule_id:`, `scope:` / `scope_path:`, `reason:`, `approved_by:`, `expires_at:`
     pub fn parse_contract_yaml(yaml_text: &str) -> Self {
         let trimmed = yaml_text.trim();
-        if trimmed.starts_with('{') {
-            if let Ok(parsed) = serde_json::from_str::<ContractHierarchy>(trimmed) {
-                return parsed;
-            }
+        if trimmed.starts_with('{')
+            && let Ok(parsed) = serde_json::from_str::<ContractHierarchy>(trimmed)
+        {
+            return parsed;
         }
 
         let mut hierarchy = ContractHierarchy::default();
@@ -736,34 +736,34 @@ impl ContractHierarchy {
         let flush_rule = |rule_opt: &mut Option<ArchContractRule>,
                           target_sec: Section,
                           hier: &mut ContractHierarchy| {
-            if let Some(mut r) = rule_opt.take() {
-                if !r.id.is_empty() {
-                    if r.severity.is_empty() {
-                        r.severity = "HIGH".to_string();
-                    }
-                    if r.from_scope.is_empty() {
-                        r.from_scope = "**".to_string();
-                    }
-                    if r.version == 0 {
-                        r.version = 1;
-                    }
-                    if r.owner.is_empty() {
-                        r.owner = default_rule_owner();
-                    }
-                    match target_sec {
-                        Section::RepositoryRules => hier.repository_rules.push(r),
-                        _ => hier.organization_rules.push(r),
-                    }
+            if let Some(mut r) = rule_opt.take()
+                && !r.id.is_empty()
+            {
+                if r.severity.is_empty() {
+                    r.severity = "HIGH".to_string();
+                }
+                if r.from_scope.is_empty() {
+                    r.from_scope = "**".to_string();
+                }
+                if r.version == 0 {
+                    r.version = 1;
+                }
+                if r.owner.is_empty() {
+                    r.owner = default_rule_owner();
+                }
+                match target_sec {
+                    Section::RepositoryRules => hier.repository_rules.push(r),
+                    _ => hier.organization_rules.push(r),
                 }
             }
         };
 
         let flush_exception = |exc_opt: &mut Option<ArchContractException>,
                                hier: &mut ContractHierarchy| {
-            if let Some(e) = exc_opt.take() {
-                if !e.rule_id.is_empty() {
-                    hier.module_exceptions.push(e);
-                }
+            if let Some(e) = exc_opt.take()
+                && !e.rule_id.is_empty()
+            {
+                hier.module_exceptions.push(e);
             }
         };
 
@@ -850,17 +850,15 @@ impl ContractHierarchy {
                     }
                 } else {
                     let val = clean_scalar(item);
-                    if !val.is_empty() {
-                        if let Some(ref mut r) = current_rule {
-                            match list_field {
-                                ListField::Forbid => r.forbidden_dependencies.push(val),
-                                ListField::Require => r.required_annotations_or_calls.push(val),
-                                ListField::ForbidRelations => r.forbid_relations.push(val),
-                                ListField::RequiresCapabilities => {
-                                    r.requires_capabilities.push(val)
-                                }
-                                ListField::None => {}
-                            }
+                    if !val.is_empty()
+                        && let Some(ref mut r) = current_rule
+                    {
+                        match list_field {
+                            ListField::Forbid => r.forbidden_dependencies.push(val),
+                            ListField::Require => r.required_annotations_or_calls.push(val),
+                            ListField::ForbidRelations => r.forbid_relations.push(val),
+                            ListField::RequiresCapabilities => r.requires_capabilities.push(val),
+                            ListField::None => {}
                         }
                     }
                     continue;
@@ -908,10 +906,10 @@ impl ContractHierarchy {
                     }
                     "version" => {
                         list_field = ListField::None;
-                        if let Some(ref mut r) = current_rule {
-                            if let Ok(v) = clean_scalar(val).parse::<u32>() {
-                                r.version = v;
-                            }
+                        if let Some(ref mut r) = current_rule
+                            && let Ok(v) = clean_scalar(val).parse::<u32>()
+                        {
+                            r.version = v;
                         }
                     }
                     "owner" => {
@@ -1345,17 +1343,17 @@ pub fn scope_matches(pattern: &str, file_path: &str) -> bool {
     }
     regex_str.push('$');
 
-    if let Ok(re) = Regex::new(&regex_str) {
-        if re.is_match(path) {
-            return true;
-        }
+    if let Ok(re) = Regex::new(&regex_str)
+        && re.is_match(path)
+    {
+        return true;
     }
 
     // Also allow prefix matching when pattern ends with `/**` and file_path has leading directories
-    if let Some(prefix) = pat.strip_suffix("/**") {
-        if path.starts_with(prefix) || path.contains(&format!("/{}/", prefix.trim_matches('/'))) {
-            return true;
-        }
+    if let Some(prefix) = pat.strip_suffix("/**")
+        && (path.starts_with(prefix) || path.contains(&format!("/{}/", prefix.trim_matches('/'))))
+    {
+        return true;
     }
 
     false
@@ -1381,13 +1379,13 @@ fn find_dependency_in_content<'a>(
 
     if !stripped.is_empty() {
         tokens.push(stripped.to_string());
-        if let Some(module_rel) = stripped.strip_prefix("src/") {
-            if !module_rel.is_empty() {
-                let rust_mod = module_rel.replace('/', "::");
-                tokens.push(format!("{}::", rust_mod));
-                tokens.push(format!("::{}", rust_mod));
-                tokens.push(format!("mod {};", rust_mod));
-            }
+        if let Some(module_rel) = stripped.strip_prefix("src/")
+            && !module_rel.is_empty()
+        {
+            let rust_mod = module_rel.replace('/', "::");
+            tokens.push(format!("{}::", rust_mod));
+            tokens.push(format!("::{}", rust_mod));
+            tokens.push(format!("mod {};", rust_mod));
         }
     } else {
         tokens.push(pat.to_string());

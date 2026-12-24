@@ -30,26 +30,23 @@ impl VisitTracker {
                     Ok(content) => match serde_json::from_str::<VisitData>(&content) {
                         Ok(mut data) => {
                             info!(
-                                "📊 Załadowano licznik wejść z {:?}: {} wizyt",
+                                "📊 Loaded visit counter from {:?}: {} visits",
                                 path, data.total_visits
                             );
-                            // Inicjalizuj known_ips rozmiarem z pliku
+                            // Initialize known_ips (not persisted; unique_visitors carries the count from the file)
                             data.known_ips = HashSet::new();
                             data
                         }
                         Err(e) => {
                             warn!(
-                                "Niepoprawny format pliku wizyt {:?}: {}. Inicjalizacja od 0.",
+                                "Invalid visit file format {:?}: {}. Starting from 0.",
                                 path, e
                             );
                             VisitData::default()
                         }
                     },
                     Err(e) => {
-                        warn!(
-                            "Nie udało się odczytać {:?}: {}. Inicjalizacja od 0.",
-                            path, e
-                        );
+                        warn!("Failed to read {:?}: {}. Starting from 0.", path, e);
                         VisitData::default()
                     }
                 }
@@ -66,7 +63,7 @@ impl VisitTracker {
         }
     }
 
-    /// Rejestruje wejście na daną ścieżkę z opcjonalnym adresem IP
+    /// Records a visit to the given path with an optional client IP
     pub async fn record_visit(&self, path: &str, ip: Option<&str>) -> u64 {
         let mut data = self.data.write().await;
         data.total_visits += 1;
@@ -87,7 +84,7 @@ impl VisitTracker {
         let clone_data = data.clone();
         drop(data);
 
-        // Zapis asynchroniczny na dysku
+        // Persist to disk asynchronously
         if let Some(storage_path) = self.storage_path.clone() {
             tokio::spawn(async move {
                 if let Some(parent) = storage_path.parent() {
@@ -102,12 +99,12 @@ impl VisitTracker {
         total
     }
 
-    /// Pobiera aktualne statystyki wejść
+    /// Returns the current visit statistics
     pub async fn get_stats(&self) -> VisitData {
         self.data.read().await.clone()
     }
 
-    /// Pobiera łączną liczbę wejść
+    /// Returns the total number of visits
     #[allow(dead_code)]
     pub async fn get_total(&self) -> u64 {
         self.data.read().await.total_visits
@@ -129,7 +126,7 @@ mod tests {
         let t2 = tracker.record_visit("/pl", Some("192.168.1.2")).await;
         assert_eq!(t2, 2);
 
-        // Powtórne wejście z tego samego IP
+        // Repeat visit from the same IP
         let t3 = tracker.record_visit("/", Some("192.168.1.1")).await;
         assert_eq!(t3, 3);
 

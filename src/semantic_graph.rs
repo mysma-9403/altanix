@@ -59,24 +59,24 @@ static PERMISSION_RE: LazyLock<Regex> = LazyLock::new(|| {
         .unwrap()
 });
 
-/// Źródło pochodzenia faktów w grafie (Adapter Provenance — str. 5 specyfikacji)
+/// Origin of the facts in the graph (Adapter Provenance — spec page 5)
 #[derive(Serialize, Deserialize, Clone, Copy, Debug, PartialEq, Eq, Hash, Default)]
 pub enum AdapterProvenance {
-    /// Natywne API kompilatora (np. rustc / cargo check / go/types)
+    /// Native compiler API (e.g. rustc / cargo check / go/types)
     NativeCompilerApi,
-    /// Serwer języka LSP / rust-analyzer / pyright / tsserver
+    /// LSP language server / rust-analyzer / pyright / tsserver
     LanguageServer,
-    /// Parser składniowy AST (Tree-sitter / syn)
+    /// AST syntax parser (Tree-sitter / syn)
     #[default]
     TreeSitterAst,
-    /// Szybki parser heurystyczny / wyrażenia regularne (fallback)
+    /// Fast heuristic parser / regular expressions (fallback)
     HeuristicParser,
-    /// Dedykowany analizator domenowy (np. SQL DDL, OpenAPI, Terraform)
+    /// Dedicated domain analyzer (e.g. SQL DDL, OpenAPI, Terraform)
     CustomAnalyzer,
 }
 
 impl AdapterProvenance {
-    /// Waga zaufania do faktów wyekstrahowanych przez dany adapter (0.0 ..= 1.0)
+    /// Confidence weight of the facts extracted by the given adapter (0.0 ..= 1.0)
     pub fn confidence_weight(&self) -> f32 {
         match self {
             AdapterProvenance::NativeCompilerApi => 1.00,
@@ -88,19 +88,19 @@ impl AdapterProvenance {
     }
 }
 
-/// Poziom kompletności grafu semantycznego (Graph Completeness — str. 6 specyfikacji)
+/// Completeness level of the semantic graph (Graph Completeness — spec page 6)
 #[derive(Serialize, Deserialize, Clone, Copy, Debug, PartialEq, Eq, Hash, Default)]
 pub enum GraphCompleteness {
-    /// Wszystkie symbole i referencje w analizowanym zakresie zostały w pełni rozwiązane
+    /// All symbols and references within the analyzed scope were fully resolved
     #[default]
     Resolved,
-    /// Część referencji zewnętrznych lub makr pozostała nierozwiązana (jawnie raportowane)
+    /// Some external references or macros remain unresolved (reported explicitly)
     Partial,
-    /// Brak możliwości zbudowania grafu (np. uszkodzony plik lub nieobsługiwany binarny format)
+    /// The graph could not be built (e.g. a corrupted file or an unsupported binary format)
     Unavailable,
 }
 
-/// Nierozwiązana referencja w grafie (Unresolved Reference — str. 6 specyfikacji)
+/// Unresolved reference in the graph (Unresolved Reference — spec page 6)
 #[derive(Serialize, Deserialize, Clone, Debug, PartialEq, Eq, Hash)]
 pub struct UnresolvedReference {
     pub from_symbol: String,
@@ -122,7 +122,7 @@ impl UnresolvedReference {
     }
 }
 
-/// Rodzaj węzła w Semantycznym Grafie Kodu (Semantic Code Graph)
+/// Node kind in the Semantic Code Graph
 #[derive(Serialize, Deserialize, Clone, Debug, PartialEq, Eq, Hash)]
 pub enum GraphNodeKind {
     Repository,
@@ -141,7 +141,7 @@ pub enum GraphNodeKind {
     Permission,
 }
 
-/// Rodzaj krawędzi (relacji) w Semantycznym Grafie Kodu
+/// Edge (relation) kind in the Semantic Code Graph
 #[derive(Serialize, Deserialize, Clone, Debug, PartialEq, Eq, Hash)]
 pub enum GraphEdgeKind {
     Calls,
@@ -154,7 +154,7 @@ pub enum GraphEdgeKind {
     TestedBy,
 }
 
-/// Węzeł w Semantycznym Grafie Kodu reprezentujący artefakt architektoniczny lub symbol
+/// Node in the Semantic Code Graph representing an architectural artifact or a symbol
 #[derive(Serialize, Deserialize, Clone, Debug, PartialEq, Eq)]
 pub struct GraphNode {
     pub id: String,
@@ -163,9 +163,9 @@ pub struct GraphNode {
     pub file_path: String,
     pub line: usize,
     pub content_hash: String,
-    /// Hash sygnatury odporny na przesunięcia linii (np. zmiany komentarzy powyżej funkcji)
+    /// Signature hash resilient to line shifts (e.g. comment changes above a function)
     pub signature_hash: String,
-    /// Proweniencja adaptera, który dostarczył węzeł
+    /// Provenance of the adapter that produced the node
     pub provenance: AdapterProvenance,
     pub metadata: BTreeMap<String, String>,
 }
@@ -215,7 +215,7 @@ impl GraphNode {
     }
 }
 
-/// Skierowana krawędź w Semantycznym Grafie Kodu
+/// Directed edge in the Semantic Code Graph
 #[derive(Serialize, Deserialize, Clone, Debug, PartialEq, Eq, Hash)]
 pub struct GraphEdge {
     pub from_id: String,
@@ -223,7 +223,7 @@ pub struct GraphEdge {
     pub kind: GraphEdgeKind,
     pub context: String,
     pub provenance: AdapterProvenance,
-    /// Stabilny hash relacji (from_id + kind + to_id) niezależny od numeru linii
+    /// Stable relation hash (from_id + kind + to_id) independent of the line number
     pub signature_hash: String,
 }
 
@@ -254,9 +254,9 @@ impl GraphEdge {
     }
 }
 
-/// Odcisk palca kontekstu analizy (Analysis Fingerprint — str. 11 specyfikacji)
-/// Gwarantuje deterministyczną inwalidację cache przy zmianie lockfile'i, konfiguracji kompilatora,
-/// wersji reguł lub wersji adapterów językowych.
+/// Fingerprint of the analysis context (Analysis Fingerprint — spec page 11)
+/// Guarantees deterministic cache invalidation when lockfiles, the compiler configuration,
+/// the rule set version or the language adapter versions change.
 #[derive(Serialize, Deserialize, Clone, Debug, PartialEq, Eq, Default)]
 pub struct AnalysisFingerprint {
     pub repository_id: String,
@@ -318,8 +318,8 @@ impl AnalysisFingerprint {
         self.fingerprint_hash = SemanticCodeGraph::compute_hash(&payload);
     }
 
-    /// Sprawdza, czy zmiana pomiędzy dwoma fingerprintami wymaga pełnej inwalidacji grafu
-    /// (np. zmiana `Cargo.lock`, `Cargo.toml`, konfiguracji kompilatora lub wersji zestawu reguł)
+    /// Checks whether the change between two fingerprints requires a full graph invalidation
+    /// (e.g. a change of `Cargo.lock`, `Cargo.toml`, the compiler configuration or the rule set version)
     pub fn requires_full_cache_invalidation(&self, previous: &AnalysisFingerprint) -> bool {
         self.manifest_hashes != previous.manifest_hashes
             || self.configuration_hash != previous.configuration_hash
@@ -329,7 +329,7 @@ impl AnalysisFingerprint {
     }
 }
 
-/// Migawka grafu semantycznego z wersjonowanym schematem i fingerprintem (GraphSnapshot — str. 11)
+/// Snapshot of the semantic graph with a versioned schema and fingerprint (GraphSnapshot — spec page 11)
 #[derive(Serialize, Deserialize, Clone, Debug, PartialEq, Eq)]
 pub struct GraphSnapshot {
     pub schema_version: String,
@@ -340,7 +340,7 @@ pub struct GraphSnapshot {
     pub unresolved_references: Vec<UnresolvedReference>,
 }
 
-/// Wynik inkrementalnego unieważniania i aktualizacji grafu po diffie PR/commita
+/// Result of the incremental graph invalidation and update after a PR/commit diff
 #[derive(Serialize, Deserialize, Clone, Debug, PartialEq, Eq, Default)]
 pub struct IncrementalInvalidationResult {
     pub invalidated_nodes: Vec<String>,
@@ -348,7 +348,7 @@ pub struct IncrementalInvalidationResult {
     pub reused_cached_nodes: usize,
 }
 
-/// Raport analizy wpływu zmian (Blast Radius / Change Impact Analysis)
+/// Change impact analysis report (Blast Radius / Change Impact Analysis)
 #[derive(Serialize, Deserialize, Clone, Debug, PartialEq, Eq, Default)]
 pub struct ChangeImpactReport {
     pub directly_changed: Vec<String>,
@@ -363,7 +363,7 @@ pub struct ChangeImpactReport {
     pub unresolved_references: Vec<UnresolvedReference>,
 }
 
-/// Profil architektoniczny całego projektu wyznaczony z bazowego grafu repozytorium
+/// Architecture profile of the whole project derived from the repository baseline graph
 /// (First-PR Whole-Repo Graph Bootstrap & Persistent Project Knowledge Baseline)
 #[derive(Serialize, Deserialize, Clone, Debug, PartialEq, Eq, Default)]
 pub struct ProjectArchitectureProfile {
@@ -381,7 +381,7 @@ pub struct ProjectArchitectureProfile {
     pub was_bootstrapped_on_first_cr: bool,
 }
 
-/// Deklaracja możliwości adaptera językowego (AdapterCapabilities — str. 7 i 19 specyfikacji)
+/// Capability declaration of a language adapter (AdapterCapabilities — spec pages 7 and 19)
 #[derive(Serialize, Deserialize, Clone, Debug, PartialEq, Eq)]
 pub struct AdapterCapabilities {
     pub language: String,
@@ -394,7 +394,7 @@ pub struct AdapterCapabilities {
     pub supports_taint_hints: bool,
 }
 
-/// Fakt domenowy wyekstrahowany przez adapter językowy (np. zapytanie SQL, endpoint API, uprawnienie, mutacja stanu)
+/// Domain fact extracted by a language adapter (e.g. an SQL query, an API endpoint, a permission, a state mutation)
 #[derive(Serialize, Deserialize, Clone, Debug, PartialEq, Eq)]
 pub struct ExtractedAdapterFact {
     pub fact_kind: String,
@@ -405,29 +405,29 @@ pub struct ExtractedAdapterFact {
     pub provenance: AdapterProvenance,
 }
 
-/// Kontrakt adaptera językowego (LanguageAdapter trait — str. 7 i 19 specyfikacji)
+/// Language adapter contract (LanguageAdapter trait — spec pages 7 and 19)
 pub trait LanguageAdapter: Send + Sync {
-    /// Sprawdza, czy adapter obsługuje dany plik źródłowy
+    /// Checks whether the adapter supports the given source file
     fn detect(&self, file_path: &str) -> bool;
-    /// Parsuje plik i wyodrębnia surowe węzły AST (struktury, funkcje, moduły, testy)
+    /// Parses the file and extracts raw AST nodes (structs, functions, modules, tests)
     fn parse(&self, file_path: &str, content: &str) -> Vec<GraphNode>;
-    /// Rozwiązuje symbole lokalne oraz wskazuje nierozwiązane referencje zewnętrzne
+    /// Resolves local symbols and reports unresolved external references
     fn resolve_symbols(
         &self,
         file_path: &str,
         content: &str,
         known_symbols: &HashMap<String, Vec<String>>,
     ) -> (Vec<GraphEdge>, Vec<UnresolvedReference>);
-    /// Wyodrębnia relacje wywołań i zależności między węzłami
+    /// Extracts call and dependency relations between nodes
     #[allow(dead_code)]
     fn extract_relations(&self, file_path: &str, content: &str) -> Vec<GraphEdge>;
-    /// Wyodrębnia fakty architektoniczne i domenowe (SQL, endpointy API, kolejki, uprawnienia)
+    /// Extracts architectural and domain facts (SQL, API endpoints, queues, permissions)
     fn extract_facts(&self, file_path: &str, content: &str) -> Vec<ExtractedAdapterFact>;
-    /// Zwraca metadane możliwości i proweniencji adaptera
+    /// Returns the adapter's capability and provenance metadata
     fn capabilities(&self) -> AdapterCapabilities;
 }
 
-/// Produkcyjny adapter pionowego przekroju (Vertical Slice) dla języka Rust (`RustLanguageAdapter` — str. 7 i 19)
+/// Production vertical-slice adapter for the Rust language (`RustLanguageAdapter` — spec pages 7 and 19)
 #[derive(Debug, Clone, Default)]
 pub struct RustLanguageAdapter;
 
@@ -554,18 +554,18 @@ impl LanguageAdapter for RustLanguageAdapter {
     }
 }
 
-/// Główna struktura Semantycznego Grafu Kodu (Semantic Code Graph)
+/// Main structure of the Semantic Code Graph
 #[derive(Serialize, Deserialize, Clone, Debug, Default)]
 pub struct SemanticCodeGraph {
     pub nodes: HashMap<String, GraphNode>,
     pub edges: Vec<GraphEdge>,
-    /// Indeks nazw symboli -> zbiór ID węzłów
+    /// Index of symbol names -> set of node IDs
     pub symbol_index: HashMap<String, Vec<String>>,
-    /// Poziom kompletności grafu (`Resolved`, `Partial`, `Unavailable`)
+    /// Completeness level of the graph (`Resolved`, `Partial`, `Unavailable`)
     pub completeness: GraphCompleteness,
-    /// Jawna lista nierozwiązanych referencji (np. wywołania zewnętrznych makr lub nieznanych pakietów)
+    /// Explicit list of unresolved references (e.g. calls to external macros or unknown packages)
     pub unresolved_references: Vec<UnresolvedReference>,
-    /// Opcjonalny fingerprint kontekstu analizy (lockfile'e, wersje adapterów, konfiguracja)
+    /// Optional fingerprint of the analysis context (lockfiles, adapter versions, configuration)
     pub fingerprint: Option<AnalysisFingerprint>,
 }
 
@@ -574,7 +574,7 @@ impl SemanticCodeGraph {
         Self::default()
     }
 
-    /// Oblicza deterministyczny skrót SHA-256 (pierwsze 16 znaków hex) dla zawartości węzła
+    /// Computes a deterministic SHA-256 digest (first 16 hex characters) of the node content
     pub fn compute_hash(content: &str) -> String {
         let mut hasher = Sha256::new();
         hasher.update(content.as_bytes());
@@ -582,7 +582,7 @@ impl SemanticCodeGraph {
         hex::encode(&digest[..8])
     }
 
-    /// Oblicza skrót sygnatury symbolu odporny na przesunięcia linii (line-shift invariant signature hash)
+    /// Computes a symbol signature digest resilient to line shifts (line-shift invariant signature hash)
     pub fn compute_signature_hash(
         kind: &GraphNodeKind,
         file_path: &str,
@@ -599,7 +599,7 @@ impl SemanticCodeGraph {
         ))
     }
 
-    /// Tworzy wersjonowaną migawkę `GraphSnapshot` zgodną ze schematem `semantic-graph.schema.json`
+    /// Creates a versioned `GraphSnapshot` conforming to the `semantic-graph.schema.json` schema
     pub fn to_snapshot(&self, fingerprint: AnalysisFingerprint) -> GraphSnapshot {
         let mut nodes: Vec<GraphNode> = self.nodes.values().cloned().collect();
         nodes.sort_by(|a, b| a.id.cmp(&b.id));
@@ -613,7 +613,7 @@ impl SemanticCodeGraph {
         }
     }
 
-    /// Dodaje lub aktualizuje węzeł w grafie
+    /// Adds or updates a node in the graph
     pub fn add_node(&mut self, node: GraphNode) {
         let id = node.id.clone();
         let name = node.name.clone();
@@ -624,7 +624,7 @@ impl SemanticCodeGraph {
         }
     }
 
-    /// Dodaje krawędź do grafu (unika duplikatów)
+    /// Adds an edge to the graph (skipping duplicates)
     pub fn add_edge(&mut self, edge: GraphEdge) {
         if !self
             .edges
@@ -635,7 +635,7 @@ impl SemanticCodeGraph {
         }
     }
 
-    /// Rejestruje nierozwiązaną referencję i automatycznie przełącza kompletność grafu na `Partial`
+    /// Records an unresolved reference and automatically downgrades the graph completeness to `Partial`
     pub fn record_unresolved_reference(&mut self, unresolved: UnresolvedReference) {
         if !self.unresolved_references.contains(&unresolved) {
             self.unresolved_references.push(unresolved);
@@ -645,12 +645,12 @@ impl SemanticCodeGraph {
         }
     }
 
-    /// Pobiera węzeł po identyfikatorze
+    /// Returns a node by its identifier
     pub fn get_node(&self, id: &str) -> Option<&GraphNode> {
         self.nodes.get(id)
     }
 
-    /// Wyszukuje identyfikatory węzłów pasujące do nazwy pliku, ścieżki lub symbolu
+    /// Finds node identifiers matching a file name, path or symbol
     pub fn resolve_query_to_node_ids(&self, query: &str) -> Vec<String> {
         let mut matched = BTreeSet::new();
 
@@ -675,7 +675,7 @@ impl SemanticCodeGraph {
         matched.into_iter().collect()
     }
 
-    /// Analizuje plik źródłowy i buduje węzły oraz krawędzie z domyślną proweniencją `TreeSitterAst`
+    /// Analyzes a source file and builds nodes and edges with the default `TreeSitterAst` provenance
     pub fn ingest_source_file(&mut self, file_path: &str, content: &str) {
         let provenance = if file_path.ends_with(".rs")
             || file_path.ends_with(".ts")
@@ -689,7 +689,7 @@ impl SemanticCodeGraph {
         self.ingest_source_file_with_provenance(file_path, content, provenance);
     }
 
-    /// Analizuje plik źródłowy z jawnie określoną proweniencją adaptera
+    /// Analyzes a source file with an explicitly specified adapter provenance
     pub fn ingest_source_file_with_provenance(
         &mut self,
         file_path: &str,
@@ -715,7 +715,7 @@ impl SemanticCodeGraph {
         .with_provenance(provenance);
         self.add_node(file_node);
 
-        // Wyodrębnij nazwę modułu z ścieżki pliku
+        // Extract the module name from the file path
         let module_name = file_path
             .trim_start_matches("src/")
             .trim_end_matches(".rs")
@@ -777,7 +777,7 @@ impl SemanticCodeGraph {
                 pending_test_attr = true;
             }
 
-            // Wykrywanie dekoratorów / atrybutów bądź definicji tras API
+            // Detect decorators / attributes or API route definitions
             if let Some(caps) = API_ROUTE_RE.captures(trimmed) {
                 let route_path = caps[1].to_string();
                 let route_id = format!("api:{}", route_path);
@@ -805,7 +805,7 @@ impl SemanticCodeGraph {
                 pending_route = Some((route_id, line_num));
             }
 
-            // Wykrywanie struktur / klas
+            // Detect structs / classes
             if let Some(caps) = STRUCT_DEF_RE.captures(trimmed) {
                 let struct_name = caps[1].to_string();
                 let struct_id = format!("struct:{}::{}", file_path, struct_name);
@@ -839,7 +839,7 @@ impl SemanticCodeGraph {
                 );
             }
 
-            // Wykrywanie funkcji / metod / testów
+            // Detect functions / methods / tests
             if let Some(caps) = FN_DEF_RE.captures(trimmed) {
                 let fn_name = caps[1].to_string();
                 let is_test = pending_test_attr
@@ -880,7 +880,7 @@ impl SemanticCodeGraph {
             }
         }
 
-        // Zarejestruj węzły funkcji wraz z hashem ciała oraz stabilnym signature_hash (odpornym na przesunięcia linii!)
+        // Register function nodes with their body hash and a stable signature_hash (resilient to line shifts!)
         for func in &scoped_functions {
             let start_idx = func.start_line.saturating_sub(1);
             let end_idx = func.end_line.min(lines.len());
@@ -928,7 +928,7 @@ impl SemanticCodeGraph {
             }
         }
 
-        // Drugi przebieg: analiza zawartości każdej funkcji (lub poziomu pliku)
+        // Second pass: analyze the body of each function (or the file level)
         let ignored_keywords: HashSet<&str> = [
             "if",
             "for",
@@ -1008,7 +1008,7 @@ impl SemanticCodeGraph {
                 .map(|f| f.id.clone())
                 .unwrap_or_else(|| file_node_id.clone());
 
-            // 1. Wewnątrz funkcji może być rejestrowany endpoint API
+            // 1. An API endpoint may be registered inside the function
             if let Some(caps) = API_ROUTE_RE.captures(trimmed) {
                 let route_path = caps[1].to_string();
                 let route_id = format!("api:{}", route_path);
@@ -1025,7 +1025,7 @@ impl SemanticCodeGraph {
                 }
             }
 
-            // 2. Odczyty SQL (SELECT ... FROM / JOIN)
+            // 2. SQL reads (SELECT ... FROM / JOIN)
             for caps in SQL_READ_RE.captures_iter(trimmed) {
                 let table_name = caps[1].to_lowercase();
                 if Self::is_valid_sql_table_name(&table_name) {
@@ -1053,7 +1053,7 @@ impl SemanticCodeGraph {
                 }
             }
 
-            // 3. Zapisy SQL (INSERT INTO / UPDATE / DELETE FROM)
+            // 3. SQL writes (INSERT INTO / UPDATE / DELETE FROM)
             for caps in SQL_WRITE_RE.captures_iter(trimmed) {
                 let table_name = caps[1].to_lowercase();
                 if Self::is_valid_sql_table_name(&table_name) {
@@ -1081,7 +1081,7 @@ impl SemanticCodeGraph {
                 }
             }
 
-            // 4. Migracje SQL (CREATE / ALTER / DROP TABLE)
+            // 4. SQL migrations (CREATE / ALTER / DROP TABLE)
             for caps in SQL_MIGRATE_RE.captures_iter(trimmed) {
                 let table_name = caps[1].to_lowercase();
                 if Self::is_valid_sql_table_name(&table_name) {
@@ -1109,7 +1109,7 @@ impl SemanticCodeGraph {
                 }
             }
 
-            // 5. Zewnętrzne serwisy HTTP / URL
+            // 5. External HTTP services / URLs
             for caps in EXT_URL_RE.captures_iter(trimmed) {
                 let host = caps[1].to_lowercase();
                 let ext_id = format!("ext:{}", host);
@@ -1135,7 +1135,7 @@ impl SemanticCodeGraph {
                 );
             }
 
-            // 6. Kolejki / Topiki
+            // 6. Queues / topics
             for caps in QUEUE_TOPIC_RE.captures_iter(trimmed) {
                 let topic = caps[1].to_string();
                 let queue_id = format!("queue:{}", topic);
@@ -1168,7 +1168,7 @@ impl SemanticCodeGraph {
                 );
             }
 
-            // 7. Uprawnienia / Role (Permission)
+            // 7. Permissions / roles (Permission)
             for caps in PERMISSION_RE.captures_iter(trimmed) {
                 let perm = caps[1].to_string();
                 let perm_id = format!("perm:{}", perm);
@@ -1194,7 +1194,7 @@ impl SemanticCodeGraph {
                 );
             }
 
-            // 8. Wywołania funkcji (Calls / TestedBy) oraz rejestracja UnresolvedReference
+            // 8. Function calls (Calls / TestedBy) and UnresolvedReference registration
             if let Some(func) = active_func {
                 if line_num == func.start_line || trimmed.starts_with("#[") {
                     continue;
@@ -1252,7 +1252,7 @@ impl SemanticCodeGraph {
                             }
                         }
                     } else {
-                        // Symbol nie został jeszcze znaleziony w grafie — zarejestruj jako UnresolvedReference
+                        // The symbol has not been found in the graph yet — record it as an UnresolvedReference
                         self.record_unresolved_reference(UnresolvedReference::new(
                             &func.id,
                             callee_name,
@@ -1266,7 +1266,7 @@ impl SemanticCodeGraph {
             }
         }
 
-        // Rozwiąż wywołania międzyplikowe i usuń z listy `unresolved_references` symbole, które zostały właśnie zdefiniowane
+        // Resolve cross-file calls and remove the symbols that were just defined from `unresolved_references`
         self.relink_cross_file_calls(file_path, &lines, provenance);
     }
 
@@ -1288,7 +1288,7 @@ impl SemanticCodeGraph {
 
         let _ = lines;
         for (fn_id, fn_name) in &file_fn_nodes {
-            // Jeśli wcześniejszy plik miał nierozwiązaną referencję do `fn_name`, połącz ją teraz!
+            // If an earlier file had an unresolved reference to `fn_name`, link it now!
             let resolved_callers: Vec<String> = self
                 .unresolved_references
                 .iter()
@@ -1327,7 +1327,7 @@ impl SemanticCodeGraph {
             self.unresolved_references
                 .retain(|u| u.target_name != *fn_name);
 
-            // Jeśli istnieje test o nazwie `test_<fn_name>`, połącz go krawędzią TestedBy
+            // If a test named `test_<fn_name>` exists, link it with a TestedBy edge
             let matching_tests: Vec<String> = self
                 .nodes
                 .values()
@@ -1373,9 +1373,9 @@ impl SemanticCodeGraph {
         candidate.len() >= 2 && !reserved.contains(&candidate)
     }
 
-    /// Inkrementalna aktualizacja grafu i unieważnianie cache po diffie commita/PR.
-    /// Obsługuje również zmiany plików manifestu/lockfile (`Cargo.lock`, `Cargo.toml`, `package-lock.json`, `tsconfig.json`),
-    /// które wymuszają pełną inwalidację grafu zgodnie ze specyfikacją ze str. 11.
+    /// Incremental graph update and cache invalidation after a commit/PR diff.
+    /// Also handles manifest/lockfile changes (`Cargo.lock`, `Cargo.toml`, `package-lock.json`, `tsconfig.json`),
+    /// which force a full graph invalidation as required by spec page 11.
     pub fn invalidate_and_update_diff(
         &mut self,
         changed_files: &[String],
@@ -1386,7 +1386,7 @@ impl SemanticCodeGraph {
         let changed_file_set: HashSet<&str> = changed_files.iter().map(|s| s.as_str()).collect();
         let changed_sym_set: HashSet<&str> = changed_symbols.iter().map(|s| s.as_str()).collect();
 
-        // Sprawdź, czy zmieniono globalny lockfile lub konfigurację kompilatora (Edge case ze str. 11)
+        // Check whether a global lockfile or the compiler configuration changed (edge case from spec page 11)
         let global_manifest_changed = changed_files.iter().any(|f| {
             f.ends_with("Cargo.lock")
                 || f.ends_with("Cargo.toml")
@@ -1403,7 +1403,7 @@ impl SemanticCodeGraph {
             old_signature_hashes.insert(id.clone(), node.signature_hash.clone());
         }
 
-        // 1. Zidentyfikuj bezpośrednio dotknięte węzły (lub wszystkie, gdy zmieniono lockfile/konfigurację)
+        // 1. Identify the directly affected nodes (or all of them when a lockfile/configuration changed)
         for (id, node) in &mut self.nodes {
             let file_matched = global_manifest_changed
                 || changed_file_set.contains(node.file_path.as_str())
@@ -1420,7 +1420,7 @@ impl SemanticCodeGraph {
             }
         }
 
-        // 2. Jeśli przekazano zaktualizowaną treść plików, ponownie przetwórz pliki i sprawdź czy zmieniły się sygnatury publiczne
+        // 2. If updated file contents were provided, re-process the files and check whether public signatures changed
         let mut signature_changed_ids: BTreeSet<String> = BTreeSet::new();
         if let Some(contents) = updated_file_contents {
             for (path, new_content) in contents {
@@ -1440,7 +1440,7 @@ impl SemanticCodeGraph {
             }
         }
 
-        // Jeśli zmieniła się sygnatura funkcji/struktury, unieważnij również jej bezpośrednich wywołujących (callers)
+        // If a function/struct signature changed, also invalidate its direct callers
         for sig_id in &signature_changed_ids {
             for edge in &self.edges {
                 if &edge.to_id == sig_id {
@@ -1449,7 +1449,7 @@ impl SemanticCodeGraph {
             }
         }
 
-        // 3. Wyznacz podgraf dotknięty zmianą (affected subgraph) przechodząc po krawędziach zależnych
+        // 3. Determine the affected subgraph by walking the dependent edges
         let mut affected_subgraph: BTreeSet<String> = invalidated_set.clone();
         let mut queue: VecDeque<String> = invalidated_set.iter().cloned().collect();
 
@@ -1486,8 +1486,8 @@ impl SemanticCodeGraph {
         }
     }
 
-    /// Oblicza pełny raport wpływu zmian (Blast Radius) dla wskazanych identyfikatorów węzłów,
-    /// nazw symboli lub ścieżek plików.
+    /// Computes the full change impact report (Blast Radius) for the given node identifiers,
+    /// symbol names or file paths.
     pub fn compute_blast_radius(&self, changed_targets: &[String]) -> ChangeImpactReport {
         let mut directly_changed_set: BTreeSet<String> = BTreeSet::new();
 
@@ -1504,12 +1504,12 @@ impl SemanticCodeGraph {
 
         let initial_ids: Vec<String> = directly_changed_set.iter().cloned().collect();
         for id in initial_ids {
-            if let Some(node) = self.nodes.get(&id) {
-                if node.kind == GraphNodeKind::File {
-                    for edge in &self.edges {
-                        if edge.to_id == id && edge.kind == GraphEdgeKind::DependsOn {
-                            directly_changed_set.insert(edge.from_id.clone());
-                        }
+            if let Some(node) = self.nodes.get(&id)
+                && node.kind == GraphNodeKind::File
+            {
+                for edge in &self.edges {
+                    if edge.to_id == id && edge.kind == GraphEdgeKind::DependsOn {
+                        directly_changed_set.insert(edge.from_id.clone());
                     }
                 }
             }
@@ -1522,7 +1522,7 @@ impl SemanticCodeGraph {
         let mut visited_all: BTreeSet<String> = directly_changed_set.clone();
         let mut touched_edges: Vec<GraphEdge> = Vec::new();
 
-        // 1. Przeszukiwanie wstecz (Reverse traversal)
+        // 1. Reverse traversal
         let mut rev_queue: VecDeque<String> = directly_changed_set.iter().cloned().collect();
         let mut rev_visited: HashSet<String> = directly_changed_set.iter().cloned().collect();
 
@@ -1559,7 +1559,7 @@ impl SemanticCodeGraph {
             }
         }
 
-        // 2. Przeszukiwanie w przód (Forward traversal)
+        // 2. Forward traversal
         let mut fwd_queue: VecDeque<String> = directly_changed_set
             .iter()
             .chain(affected_downstream_callers.iter())
@@ -1628,7 +1628,7 @@ impl SemanticCodeGraph {
             }
         }
 
-        // 3. Wykrywanie nieprzetestowanych ścieżek wysokiego ryzyka
+        // 3. Detect untested high-risk paths
         let mut untested_high_risk_paths: Vec<String> = Vec::new();
         for changed_id in &directly_changed_set {
             let Some(node) = self.nodes.get(changed_id) else {
@@ -1660,7 +1660,7 @@ impl SemanticCodeGraph {
             }
         }
 
-        // 4. Wyliczenie wyniku Blast Radius Score (1..=10)
+        // 4. Compute the Blast Radius Score (1..=10)
         let mut score: usize = 1;
         score += directly_changed_set.len().min(2);
         score += affected_api_endpoints.len() * 2;
@@ -1672,7 +1672,7 @@ impl SemanticCodeGraph {
         }
         let blast_radius_score = score.clamp(1, 10) as u8;
 
-        // 5. Generowanie diagramu Mermaid `flowchart TD`
+        // 5. Generate the Mermaid `flowchart TD` diagram
         let mermaid_impact_graph =
             self.build_mermaid_impact_graph(&directly_changed_set, &visited_all, &touched_edges);
 
@@ -1773,7 +1773,7 @@ impl SemanticCodeGraph {
         out
     }
 
-    /// Odtwarza `SemanticCodeGraph` z zapisanej migawki `GraphSnapshot`
+    /// Restores a `SemanticCodeGraph` from a saved `GraphSnapshot`
     pub fn from_snapshot(snapshot: GraphSnapshot) -> Self {
         let mut graph = Self {
             nodes: HashMap::new(),
@@ -1810,7 +1810,7 @@ impl SemanticCodeGraph {
         }
     }
 
-    /// Zapisuje bazowy graf całego repozytorium (`GraphSnapshot`) na dysku w katalogu `storage_dir`
+    /// Saves the whole-repository baseline graph (`GraphSnapshot`) to disk in the `storage_dir` directory
     pub fn save_baseline_to_disk(
         &self,
         repo_id: &str,
@@ -1853,7 +1853,7 @@ impl SemanticCodeGraph {
         Ok(full_path.to_string_lossy().to_string())
     }
 
-    /// Wczytuje zapisany wcześniej bazowy graf repozytorium (`GraphSnapshot`) z dysku
+    /// Loads a previously saved repository baseline graph (`GraphSnapshot`) from disk
     pub fn load_baseline_from_disk(repo_id: &str, storage_dir: &str) -> Option<Self> {
         let file_name = format!("{}.json", Self::sanitize_repo_filename(repo_id));
         let full_path = std::path::Path::new(storage_dir).join(file_name);
@@ -1862,14 +1862,14 @@ impl SemanticCodeGraph {
         Some(Self::from_snapshot(snapshot))
     }
 
-    /// Gwarantuje obecność pełnego grafu projektu podczas Code Review (First-PR Bootstrap + Warm Incremental Update):
-    /// - Jeśli dla `repo_id` NIE istnieje jeszcze zapisany graf bazowy (Pierwsze CR / Cold Start):
-    ///   indeksuje wszystkie pliki repozytorium (`repo_files`) oraz zmienione pliki (`changed_diff_files`),
-    ///   zapisuje pełny graf bazowy na dysku i zwraca `(graph, invalidation_result, true)`.
-    /// - Jeśli dla `repo_id` ISTNIEJE już zapisany graf bazowy (Kolejne CR / Warm Start):
-    ///   wczytuje graf bazowy z dysku, wykonuje inkrementalną inwalidację i aktualizację tylko dla
-    ///   zmienionych plików w PR (`invalidate_and_update_diff`), zapisuje odświeżony graf na dysku
-    ///   i zwraca `(graph, invalidation_result, false)`.
+    /// Guarantees that the full project graph is available during code review (First-PR Bootstrap + Warm Incremental Update):
+    /// - If NO baseline graph has been saved yet for `repo_id` (first review / cold start):
+    ///   indexes all repository files (`repo_files`) and the changed files (`changed_diff_files`),
+    ///   saves the full baseline graph to disk and returns `(graph, invalidation_result, true)`.
+    /// - If a baseline graph ALREADY EXISTS for `repo_id` (subsequent review / warm start):
+    ///   loads the baseline graph from disk, runs the incremental invalidation and update only for
+    ///   the files changed in the PR (`invalidate_and_update_diff`), saves the refreshed graph to disk
+    ///   and returns `(graph, invalidation_result, false)`.
     pub fn ensure_or_bootstrap_repo_graph(
         repo_id: &str,
         commit_sha: &str,
@@ -1878,7 +1878,7 @@ impl SemanticCodeGraph {
         storage_dir: &str,
     ) -> (Self, IncrementalInvalidationResult, bool) {
         if let Some(mut existing_graph) = Self::load_baseline_from_disk(repo_id, storage_dir) {
-            // Jeśli w międzyczasie pojawiły się dodatkowe pliki z repo_files, których jeszcze nie było w grafie, dograj je
+            // If repo_files meanwhile contains additional files that are not in the graph yet, index them too
             for (path, content) in repo_files {
                 let file_node_id = format!("file:{}", path);
                 if !existing_graph.nodes.contains_key(&file_node_id) && !content.trim().is_empty() {
@@ -1931,7 +1931,7 @@ impl SemanticCodeGraph {
         }
     }
 
-    /// Buduje przekrojowy profil architektury całego repozytorium (`ProjectArchitectureProfile`)
+    /// Builds a cross-cutting architecture profile of the whole repository (`ProjectArchitectureProfile`)
     pub fn build_project_profile(
         &self,
         repo_id: &str,
@@ -2003,7 +2003,7 @@ impl SemanticCodeGraph {
                 "Modular Rust Crate".to_string()
             };
 
-        // Oblicz stopień powiązania (in-degree + out-degree) dla funkcji i struktur (Hotspot Symbols)
+        // Compute the connectivity degree (in-degree + out-degree) of functions and structs (Hotspot Symbols)
         let mut degree_map: HashMap<String, usize> = HashMap::new();
         for edge in &self.edges {
             if edge.kind != GraphEdgeKind::DependsOn {
@@ -2047,8 +2047,8 @@ impl SemanticCodeGraph {
         }
     }
 
-    /// Formatuje podsumowanie wiedzy o całym projekcie oraz wpływie bieżącego PR-a (Blast Radius)
-    /// do wstrzyknięcia w kontekst Code Review oraz raportu PR.
+    /// Formats the summary of the whole-project knowledge and the current PR's impact (Blast Radius)
+    /// for injection into the code review context and the PR report.
     pub fn format_project_context_for_cr(
         &self,
         profile: &ProjectArchitectureProfile,
@@ -2372,7 +2372,7 @@ pub fn run_critical_migration() {
         );
 
         let mut g2 = SemanticCodeGraph::new();
-        // Dodano 4 linie komentarzy przed funkcją (przesunięcie numeru linii z 1 na 5)
+        // 4 comment lines were added before the function (line number shifted from 1 to 5)
         g2.ingest_source_file(
             "src/auth.rs",
             "// Header comment\n// Line 2\n// Line 3\n// Line 4\npub fn verify_token(token: &str) -> bool {\n    !token.is_empty()\n}\n",
@@ -2409,7 +2409,7 @@ pub fn process_order(order_id: &str) {
         assert_eq!(report.completeness, GraphCompleteness::Partial);
         assert_eq!(report.unresolved_references.len(), 1);
 
-        // Gdy brakujący plik zostanie później zaindeksowany, referencja zostaje rozwiązana, a graf przechodzi w stan Resolved
+        // Once the missing file is indexed later, the reference gets resolved and the graph transitions to Resolved
         graph.ingest_source_file(
             "src/fraud.rs",
             "pub fn external_fraud_engine_check(order_id: &str) {}\n",
@@ -2454,7 +2454,7 @@ pub fn process_order(order_id: &str) {
         assert_ne!(fp1.fingerprint_hash, fp2.fingerprint_hash);
         assert!(fp2.requires_full_cache_invalidation(&fp1));
 
-        // Zmiana Cargo.lock w invalidate_and_update_diff musi unieważnić cały graf (0 reused_cached_nodes)
+        // A Cargo.lock change in invalidate_and_update_diff must invalidate the whole graph (0 reused_cached_nodes)
         let mut graph = build_sample_payment_graph();
         let inv = graph.invalidate_and_update_diff(&["Cargo.lock".to_string()], &[], None);
         assert_eq!(inv.reused_cached_nodes, 0);
@@ -2525,7 +2525,7 @@ pub async fn create_order(user_id: &str) {
             ),
         ];
 
-        // 1. Pierwsze Code Review (Cold Start — brak pliku bazowego na dysku)
+        // 1. First code review (cold start — no baseline file on disk)
         let pr1_diff_files = vec![(
             "src/services/payment.rs".to_string(),
             repo_files[1].1.clone(),
@@ -2570,7 +2570,7 @@ pub async fn create_order(user_id: &str) {
                 .contains(&"payments".to_string())
         );
 
-        // 2. Drugie Code Review (Warm Start — zmienia się wyłącznie `src/domain/order.rs`, ale graf zna całe repo!)
+        // 2. Second code review (warm start — only `src/domain/order.rs` changes, but the graph knows the whole repo!)
         let pr2_diff_files = vec![(
             "src/domain/order.rs".to_string(),
             "pub struct Order {\n    pub id: String,\n}\npub fn validate_order(amount: i64) -> bool {\n    let q = \"SELECT id FROM fraud_rules WHERE min_amount <= $1\";\n    amount >= 10\n}\n"
@@ -2581,7 +2581,7 @@ pub async fn create_order(user_id: &str) {
             SemanticCodeGraph::ensure_or_bootstrap_repo_graph(
                 "acme/payment-engine",
                 "sha_pr_2",
-                &[], // Brak konieczności ponownego przekazywania całego repozytorium!
+                &[], // No need to pass the whole repository again!
                 &pr2_diff_files,
                 &storage_dir,
             );
@@ -2594,7 +2594,7 @@ pub async fn create_order(user_id: &str) {
             inv_cr2.reused_cached_nodes > 0,
             "Untouched repository nodes must be reused from cache"
         );
-        // Mimo że w PR #2 zmieniono tylko `src/domain/order.rs`, graf pamięta `handle_checkout` i `/api/v1/checkout` z pierwszego CR!
+        // Even though PR #2 only changed `src/domain/order.rs`, the graph remembers `handle_checkout` and `/api/v1/checkout` from the first review!
         let blast_cr2 = graph_cr2.compute_blast_radius(&["src/domain/order.rs".to_string()]);
         assert!(
             blast_cr2

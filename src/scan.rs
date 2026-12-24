@@ -356,6 +356,44 @@ async fn git(cwd: &Path, args: &[&str]) -> Result<Option<String>> {
     }
 }
 
+async fn is_git_repository(cwd: &Path) -> bool {
+    matches!(
+        git(cwd, &["rev-parse", "--is-inside-work-tree"]).await,
+        Ok(Some(out)) if out.trim() == "true"
+    )
+}
+
+async fn head_exists(cwd: &Path) -> bool {
+    matches!(
+        git(cwd, &["rev-parse", "--verify", "--quiet", "HEAD"]).await,
+        Ok(Some(_))
+    )
+}
+
+/// The hash of the empty tree, for diffing a repository that has no commits yet.
+async fn empty_tree_hash(cwd: &Path) -> &'static str {
+    match git(cwd, &["rev-parse", "--show-object-format"]).await {
+        Ok(Some(format)) if format.trim() == "sha256" => {
+            "6ef19b41225c5369f1c104d45d8d85efa9b057b53b14b4b9b939dd74decc5321"
+        }
+        _ => "4b825dc642cb6eb9a060e54bf8d69288fbee4904",
+    }
+}
+
+/// Uncommitted changes: everything that differs from HEAD, or from the empty
+/// tree when the repository has no commits yet (then staged files count).
+async fn working_tree_diff(cwd: &Path) -> Result<(String, &'static str)> {
+    if head_exists(cwd).await {
+        let text = git(cwd, &["diff", "-U10", "HEAD"])
+            .await?
+            .unwrap_or_default();
+        return Ok((text, "uncommitted changes (git diff HEAD)"));
+    }
+    let tree = empty_tree_hash(cwd).await;
+    let text = git(cwd, &["diff", "-U10", tree]).await?.unwrap_or_default();
+    Ok((text, "uncommitted changes (no commits yet; staged files)"))
+}
+
 async fn git_ref_exists(cwd: &Path, reference: &str) -> bool {
     matches!(
         git(
@@ -424,23 +462,53 @@ pub async fn resolve_base_ref(cwd: &Path, explicit: Option<&str>) -> Option<Stri
     None
 }
 
+/// Decodes a diff file leniently: UTF-16 with a byte-order mark (what
+/// PowerShell's `>` redirection writes), a UTF-8 BOM, or UTF-8 with stray
+/// bytes from Latin-1 sources, which are replaced instead of rejected.
+fn decode_diff_bytes(bytes: &[u8]) -> String {
+    fn utf16(bytes: &[u8], le: bool) -> String {
+        let units = bytes.as_chunks::<2>().0.iter().map(|&pair| {
+            if le {
+                u16::from_le_bytes(pair)
+            } else {
+                u16::from_be_bytes(pair)
+            }
+        });
+        char::decode_utf16(units)
+            .map(|c| c.unwrap_or(char::REPLACEMENT_CHARACTER))
+            .collect()
+    }
+    match bytes {
+        [0xFF, 0xFE, rest @ ..] => utf16(rest, true),
+        [0xFE, 0xFF, rest @ ..] => utf16(rest, false),
+        [0xEF, 0xBB, 0xBF, rest @ ..] => String::from_utf8_lossy(rest).into_owned(),
+        _ => String::from_utf8_lossy(bytes).into_owned(),
+    }
+}
+
 /// Returns `(diff, description)`.
 async fn resolve_diff(req: &ScanRequest, gh: Option<&GitHubClient>) -> Result<(String, String)> {
     let cwd = &req.cwd;
     match &req.source {
         DiffSource::File(path) => {
-            let text = tokio::fs::read_to_string(path)
+            let bytes = tokio::fs::read(path)
                 .await
                 .with_context(|| format!("cannot read diff file {}", path.display()))?;
-            Ok((text, format!("diff file {}", path.display())))
+            Ok((
+                decode_diff_bytes(&bytes),
+                format!("diff file {}", path.display()),
+            ))
         }
         DiffSource::Inline(text) => Ok((text.clone(), "provided diff".to_string())),
         DiffSource::WorkingTree => {
-            let text = match git(cwd, &["diff", "-U10", "HEAD"]).await? {
-                Some(t) => t,
-                None => git(cwd, &["diff", "-U10"]).await?.unwrap_or_default(),
-            };
-            Ok((text, "uncommitted changes (git diff HEAD)".to_string()))
+            if !is_git_repository(cwd).await {
+                bail!(
+                    "{} is not a git repository; run inside one or pass --diff-file",
+                    cwd.display()
+                );
+            }
+            let (text, description) = working_tree_diff(cwd).await?;
+            Ok((text, description.to_string()))
         }
         DiffSource::Staged => Ok((
             git(cwd, &["diff", "-U10", "--staged"])
@@ -461,50 +529,52 @@ async fn resolve_diff(req: &ScanRequest, gh: Option<&GitHubClient>) -> Result<(S
             Ok((diff, format!("GitHub pull request {repo}#{pr}")))
         }
         DiffSource::Auto | DiffSource::Git => {
-            if req.source == DiffSource::Auto {
-                if let (Some(repo), Some(pr), Some(gh)) = (&req.repo, req.pr, gh) {
-                    if gh.has_token() {
-                        let (owner, name) = split_repo(repo)?;
-                        match gh.fetch_pr_diff(owner, name, pr).await {
-                            Ok(diff) => {
-                                return Ok((diff, format!("GitHub pull request {repo}#{pr}")));
-                            }
-                            Err(e) => {
-                                warn!(error = %e, "could not fetch the pull request diff from GitHub; using git")
-                            }
-                        }
+            if req.source == DiffSource::Auto
+                && let (Some(repo), Some(pr), Some(gh)) = (&req.repo, req.pr, gh)
+                && gh.has_token()
+            {
+                let (owner, name) = split_repo(repo)?;
+                match gh.fetch_pr_diff(owner, name, pr).await {
+                    Ok(diff) => {
+                        return Ok((diff, format!("GitHub pull request {repo}#{pr}")));
+                    }
+                    Err(e) => {
+                        warn!(error = %e, "could not fetch the pull request diff from GitHub; using git")
                     }
                 }
             }
+            if !is_git_repository(cwd).await {
+                bail!(
+                    "{} is not a git repository; run inside one or pass --diff-file",
+                    cwd.display()
+                );
+            }
             let Some(base) = resolve_base_ref(cwd, req.base.as_deref()).await else {
                 // No base at all: last commit, then the working tree.
-                if let Some(text) = git(cwd, &["diff", "-U10", "HEAD~1...HEAD"]).await? {
-                    if !text.trim().is_empty() {
-                        return Ok((text, "last commit (git diff HEAD~1...HEAD)".to_string()));
-                    }
+                if let Some(text) = git(cwd, &["diff", "-U10", "HEAD~1...HEAD"]).await?
+                    && !text.trim().is_empty()
+                {
+                    return Ok((text, "last commit (git diff HEAD~1...HEAD)".to_string()));
                 }
-                let text = git(cwd, &["diff", "-U10", "HEAD"])
-                    .await?
-                    .unwrap_or_default();
-                return Ok((
-                    text,
-                    "uncommitted changes (no base branch found)".to_string(),
-                ));
+                let (text, description) = working_tree_diff(cwd).await?;
+                return Ok((text, format!("{description}; no base branch found")));
             };
             if let Some(text) = git(cwd, &["diff", "-U10", &format!("{base}...HEAD")]).await? {
                 if !text.trim().is_empty() {
                     return Ok((text, format!("git diff {base}...HEAD (merge base)")));
                 }
                 // Nothing compared to base: fall back to the working tree so local runs stay useful.
-                let text = git(cwd, &["diff", "-U10", "HEAD"])
-                    .await?
-                    .unwrap_or_default();
+                let (text, _) = working_tree_diff(cwd).await?;
                 if !text.trim().is_empty() {
                     return Ok((
                         text,
                         format!("uncommitted changes (no commits compared to {base})"),
                     ));
                 }
+                info!(
+                    base,
+                    "HEAD has no commits beyond the base branch and the working tree is clean; use --base <ref> to compare against something else"
+                );
                 return Ok((String::new(), format!("git diff {base}...HEAD")));
             }
             warn!(
@@ -637,25 +707,24 @@ pub async fn run_scan(req: ScanRequest) -> Result<ScanOutcome> {
     } else {
         // Repository context: local detection, plus the remote PR description when available.
         let mut repo_ctx = crate::repo_context::RepoContext::detect_from_local_dir(&req.cwd).await;
-        if let Some(repo) = &req.repo {
-            if let Ok((owner, name)) = split_repo(repo) {
-                repo_ctx.owner = owner.to_string();
-                repo_ctx.repo = name.to_string();
-            }
+        if let Some(repo) = &req.repo
+            && let Ok((owner, name)) = split_repo(repo)
+        {
+            repo_ctx.owner = owner.to_string();
+            repo_ctx.repo = name.to_string();
         }
         if repo_ctx.i18n_files.is_empty()
             && repo_ctx.reusable_components.is_empty()
             && repo_ctx.detected_patterns.is_empty()
+            && let Ok(Some(listing)) = git(&req.cwd, &["ls-files", "-z"]).await
         {
-            if let Ok(Some(listing)) = git(&req.cwd, &["ls-files", "-z"]).await {
-                let paths: Vec<String> = listing
-                    .split('\0')
-                    .filter(|p| !p.is_empty())
-                    .take(5_000)
-                    .map(str::to_string)
-                    .collect();
-                repo_ctx.populate_conventions_from_paths(&paths);
-            }
+            let paths: Vec<String> = listing
+                .split('\0')
+                .filter(|p| !p.is_empty())
+                .take(5_000)
+                .map(str::to_string)
+                .collect();
+            repo_ctx.populate_conventions_from_paths(&paths);
         }
         if let Some(guidelines) = &resolved.guidelines {
             let block = format!("[File: .altanix.yml guidelines]\n{}", guidelines.trim());
@@ -664,17 +733,13 @@ pub async fn run_scan(req: ScanRequest) -> Result<ScanOutcome> {
                 None => block,
             });
         }
-        if let (Some(repo), Some(pr)) = (&req.repo, req.pr) {
-            if gh.has_token() {
-                if let Ok((owner, name)) = split_repo(repo) {
-                    if let Ok((pr_title, pr_body)) =
-                        gh.fetch_pr_title_and_body(owner, name, pr).await
-                    {
-                        repo_ctx.pr_title = pr_title;
-                        repo_ctx.pr_description = pr_body;
-                    }
-                }
-            }
+        if let (Some(repo), Some(pr)) = (&req.repo, req.pr)
+            && gh.has_token()
+            && let Ok((owner, name)) = split_repo(repo)
+            && let Ok((pr_title, pr_body)) = gh.fetch_pr_title_and_body(owner, name, pr).await
+        {
+            repo_ctx.pr_title = pr_title;
+            repo_ctx.pr_description = pr_body;
         }
 
         let head_sha = git(&req.cwd, &["rev-parse", "HEAD"])
@@ -769,7 +834,13 @@ pub async fn run_scan(req: ScanRequest) -> Result<ScanOutcome> {
                             }
                             published = Some(report);
                         }
-                        Err(e) => warn!(error = %e, "publishing the review failed"),
+                        Err(e) => {
+                            let message = format!("publishing the review failed: {e:#}");
+                            warn!("{message}");
+                            if crate::ci_output::in_github_actions() {
+                                eprintln!("::warning title=Altanix::{message}");
+                            }
+                        }
                     }
                 }
             }
@@ -884,10 +955,10 @@ pub async fn run_scan(req: ScanRequest) -> Result<ScanOutcome> {
         OutputFormat::Text => {}
     }
 
-    if req.open {
-        if let Some(path) = &html_path {
-            open_in_browser(path);
-        }
+    if req.open
+        && let Some(path) = &html_path
+    {
+        open_in_browser(path);
     }
 
     let failing_findings = resolved
@@ -895,14 +966,14 @@ pub async fn run_scan(req: ScanRequest) -> Result<ScanOutcome> {
         .as_ref()
         .map(|t| review.count_at_least(t))
         .unwrap_or(0);
-    if failing_findings > 0 {
-        if let Some(threshold) = &resolved.fail_on {
-            eprintln!(
-                "🚨 {failing_findings} finding(s) at severity {} or above (fail_on = {}); exiting with code 1",
-                threshold.as_str(),
-                threshold.as_str().to_ascii_lowercase()
-            );
-        }
+    if failing_findings > 0
+        && let Some(threshold) = &resolved.fail_on
+    {
+        eprintln!(
+            "🚨 {failing_findings} finding(s) at severity {} or above (fail_on = {}); exiting with code 1",
+            threshold.as_str(),
+            threshold.as_str().to_ascii_lowercase()
+        );
     }
 
     Ok(ScanOutcome {
@@ -921,6 +992,30 @@ pub async fn run_scan(req: ScanRequest) -> Result<ScanOutcome> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn diff_files_are_decoded_leniently() {
+        let plain = "diff --git a/a.rs b/a.rs\n+caf\u{e9}\n";
+        assert_eq!(decode_diff_bytes(plain.as_bytes()), plain);
+        let mut bom = vec![0xEF, 0xBB, 0xBF];
+        bom.extend_from_slice(plain.as_bytes());
+        assert_eq!(decode_diff_bytes(&bom), plain);
+        let mut le = vec![0xFF, 0xFE];
+        for unit in plain.encode_utf16() {
+            le.extend_from_slice(&unit.to_le_bytes());
+        }
+        assert_eq!(decode_diff_bytes(&le), plain);
+        let mut be = vec![0xFE, 0xFF];
+        for unit in plain.encode_utf16() {
+            be.extend_from_slice(&unit.to_be_bytes());
+        }
+        assert_eq!(decode_diff_bytes(&be), plain);
+        let latin1 = b"diff --git a/a.rs b/a.rs\n+caf\xe9\n";
+        assert_eq!(
+            decode_diff_bytes(latin1),
+            "diff --git a/a.rs b/a.rs\n+caf\u{fffd}\n"
+        );
+    }
 
     fn base_request() -> ScanRequest {
         ScanRequest::new(PathBuf::from("."))

@@ -99,7 +99,7 @@ const POPULAR_PYPI: &[&str] = &[
 pub struct AiCodeGuard;
 
 impl AiCodeGuard {
-    /// Klasyczna odległość Levenshteina do detekcji typosquattingu
+    /// Classic Levenshtein distance for typosquatting detection
     pub fn levenshtein(a: &str, b: &str) -> usize {
         let a_chars: Vec<char> = a.chars().collect();
         let b_chars: Vec<char> = b.chars().collect();
@@ -128,7 +128,7 @@ impl AiCodeGuard {
         prev[m]
     }
 
-    /// Wyciąga nowo dodane zależności z manifestów pakietów w diffie: (ecosystem, pkg, file_path, line)
+    /// Extracts newly added dependencies from package manifests in the diff: (ecosystem, pkg, file_path, line)
     pub fn extract_added_packages(files: &[FileDiff]) -> Vec<(String, String, String, usize)> {
         let mut pkgs = Vec::new();
         let mut seen = HashSet::new();
@@ -235,7 +235,7 @@ impl AiCodeGuard {
         }
     }
 
-    /// Deterministyczna analiza diffa pod kątem AI slopu, pustych testów i typosquattingu
+    /// Deterministic diff analysis for AI slop, vacuous tests and typosquatting
     pub fn analyze_diff(files: &[FileDiff]) -> AiGuardReport {
         let mut findings = Vec::new();
         let added_pkgs = Self::extract_added_packages(files);
@@ -276,7 +276,7 @@ impl AiCodeGuard {
         }
 
         for file in files {
-            // Unikaj false positives na plikach testowych samego skanera/dokumentacji
+            // Avoid false positives on the scanner's own test files / documentation
             let is_doc = file.new_path.ends_with(".md") || file.new_path.ends_with(".txt");
             if is_doc {
                 continue;
@@ -356,7 +356,7 @@ impl AiCodeGuard {
         Self::finalize_report(findings, added_pkgs.len())
     }
 
-    /// Uruchamia analizę deterministyczną + weryfikację istnienia nowych paczek na żywo (crates.io / npm / PyPI)
+    /// Runs the deterministic analysis plus a live existence check of new packages (crates.io / npm / PyPI)
     pub async fn analyze_diff_with_registry_check(
         files: &[FileDiff],
         client: &reqwest::Client,
@@ -365,7 +365,7 @@ impl AiCodeGuard {
         let added_pkgs = Self::extract_added_packages(files);
 
         for (eco, pkg, file_path, line_no) in added_pkgs.into_iter().take(5) {
-            // Nie dubluj jeśli już oflagowane jako typosquat
+            // Do not duplicate if already flagged as a typosquat
             let already_flagged = report.findings.iter().any(|f| {
                 f.kind == AiGuardKind::SlopsquattingTyposquat
                     && f.package_name.as_deref() == Some(pkg.as_str())
@@ -391,9 +391,10 @@ impl AiCodeGuard {
                 .send()
                 .await;
 
-            if let Ok(r) = resp {
-                if r.status().as_u16() == 404 {
-                    report.findings.push(AiGuardFinding {
+            if let Ok(r) = resp
+                && r.status().as_u16() == 404
+            {
+                report.findings.push(AiGuardFinding {
                         file_path,
                         line: line_no,
                         kind: AiGuardKind::SlopsquattingPhantomPackage,
@@ -412,7 +413,6 @@ impl AiCodeGuard {
                         ),
                         package_name: Some(pkg),
                     });
-                }
             }
         }
 

@@ -102,11 +102,11 @@ pub fn review_to_sarif(
         if message.is_empty() {
             message = comment.reasoning_chain.trim().to_string();
         }
-        if let Some(suggestion) = &comment.suggested_code_replacement {
-            if !suggestion.trim().is_empty() {
-                message.push_str("\n\nSuggested fix:\n");
-                message.push_str(suggestion.trim());
-            }
+        if let Some(suggestion) = &comment.suggested_code_replacement
+            && !suggestion.trim().is_empty()
+        {
+            message.push_str("\n\nSuggested fix:\n");
+            message.push_str(suggestion.trim());
         }
 
         let mut properties = json!({

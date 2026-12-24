@@ -300,3 +300,117 @@ fn empty_environment_values_are_treated_as_unset() {
             .any(|n| n.as_str().unwrap().contains("no model configured"))
     );
 }
+
+#[test]
+fn diff_files_in_utf16_with_bom_or_with_stray_bytes_are_accepted() {
+    fn comment_count(dir: &Path, diff: &Path) -> usize {
+        let output = altanix(dir)
+            .args([
+                "scan",
+                "--diff-file",
+                diff.to_str().unwrap(),
+                "--llm-provider",
+                "none",
+                "--json",
+                "--no-publish",
+            ])
+            .assert()
+            .success()
+            .get_output()
+            .clone();
+        let review: serde_json::Value = serde_json::from_slice(&output.stdout)
+            .unwrap_or_else(|e| panic!("{e}: {}", String::from_utf8_lossy(&output.stdout)));
+        review["inline_comments"].as_array().unwrap().len()
+    }
+
+    let dir = tempfile::tempdir().unwrap();
+    let plain = write_demo_diff(dir.path());
+    let expected = comment_count(dir.path(), &plain);
+    assert!(expected > 0, "the demo diff must produce findings");
+
+    let mut utf8_bom = vec![0xEF, 0xBB, 0xBF];
+    utf8_bom.extend_from_slice(DEMO_DIFF.as_bytes());
+    let bom_path = dir.path().join("bom.diff");
+    std::fs::write(&bom_path, utf8_bom).unwrap();
+    assert_eq!(comment_count(dir.path(), &bom_path), expected);
+
+    // PowerShell's `git diff > change.diff` writes UTF-16LE with a BOM.
+    let mut utf16 = vec![0xFF, 0xFE];
+    for unit in DEMO_DIFF.encode_utf16() {
+        utf16.extend_from_slice(&unit.to_le_bytes());
+    }
+    let utf16_path = dir.path().join("utf16.diff");
+    std::fs::write(&utf16_path, utf16).unwrap();
+    assert_eq!(comment_count(dir.path(), &utf16_path), expected);
+
+    // A Latin-1 source file adds bytes that are not valid UTF-8.
+    let mut latin1 = DEMO_DIFF.as_bytes().to_vec();
+    latin1.extend_from_slice(
+        b"diff --git a/src/latin1.rs b/src/latin1.rs\n--- a/src/latin1.rs\n+++ b/src/latin1.rs\n@@ -0,0 +1 @@\n+// caf\xe9\n",
+    );
+    let latin1_path = dir.path().join("latin1.diff");
+    std::fs::write(&latin1_path, latin1).unwrap();
+    assert_eq!(comment_count(dir.path(), &latin1_path), expected);
+}
+
+#[test]
+fn scan_outside_a_git_repository_without_a_diff_is_an_error() {
+    let dir = tempfile::tempdir().unwrap();
+    altanix(dir.path())
+        .args(["scan", "--llm-provider", "none", "--no-publish"])
+        .assert()
+        .code(2)
+        .stderr(predicate::str::contains("not a git repository"));
+    altanix(dir.path())
+        .args(["scan", "--local", "--llm-provider", "none", "--no-publish"])
+        .assert()
+        .code(2)
+        .stderr(predicate::str::contains("--diff-file"));
+}
+
+#[test]
+fn scan_in_a_repository_without_commits_reviews_staged_files() {
+    let dir = tempfile::tempdir().unwrap();
+    let git = |args: &[&str]| {
+        let status = std::process::Command::new("git")
+            .args(args)
+            .current_dir(dir.path())
+            .status()
+            .expect("git is installed");
+        assert!(status.success(), "git {args:?} failed");
+    };
+    git(&["init", "-q"]);
+    std::fs::create_dir_all(dir.path().join("src")).unwrap();
+    std::fs::write(
+        dir.path().join("src/api.rs"),
+        concat!(
+            "pub async fn handle(req: Request, db: Db) {\n",
+            "    let user_input = req.query(\"user_id\");\n",
+            "    let query = format!(\"SELECT * FROM users WHERE id = '{}'\", user_input);\n",
+            "    db.query(&query).await;\n",
+            "}\n",
+        ),
+    )
+    .unwrap();
+    git(&["add", "src/api.rs"]);
+
+    for mode in [&["--local"][..], &[][..]] {
+        let output = altanix(dir.path())
+            .arg("scan")
+            .args(mode)
+            .args(["--llm-provider", "none", "--no-publish", "--json"])
+            .assert()
+            .success()
+            .get_output()
+            .clone();
+        let review: serde_json::Value = serde_json::from_slice(&output.stdout)
+            .unwrap_or_else(|e| panic!("{e}: {}", String::from_utf8_lossy(&output.stdout)));
+        let findings = review["inline_comments"].as_array().unwrap();
+        assert!(
+            findings
+                .iter()
+                .any(|f| f["file_path"] == "src/api.rs" && f["category"] == "SECURITY"),
+            "staged SQL injection must be found in mode {mode:?}: {review}"
+        );
+    }
+}

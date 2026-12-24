@@ -75,7 +75,7 @@ fn is_safe_segment(s: &str) -> bool {
             .all(|c| c.is_ascii_alphanumeric() || matches!(c, '-' | '_' | '.'))
 }
 
-/// Ścisła walidacja SSRF celu skanowania: wyłącznie github.com, gitlab.com lub `owner/repo`
+/// Strict SSRF validation of the scan target: only github.com, gitlab.com or `owner/repo` are accepted
 pub fn parse_public_target(input: &str) -> Result<PublicTarget, String> {
     let trimmed = input.trim().trim_end_matches('/');
     if trimmed.is_empty() {
@@ -475,12 +475,11 @@ pub fn lookup_repo_badge_grade(owner: &str, repo: &str) -> Option<(String, u8)> 
     let clean_repo = repo.trim_end_matches(".svg");
     let key = format!("{}/{}", owner.to_lowercase(), clean_repo.to_lowercase());
     let badges_path = Path::new("data/try_reports/badges.json");
-    if let Ok(content) = std::fs::read_to_string(badges_path) {
-        if let Ok(map) = serde_json::from_str::<HashMap<String, RepoBadgeEntry>>(&content) {
-            if let Some(entry) = map.get(&key) {
-                return Some((entry.grade.clone(), entry.risk_score));
-            }
-        }
+    if let Ok(content) = std::fs::read_to_string(badges_path)
+        && let Ok(map) = serde_json::from_str::<HashMap<String, RepoBadgeEntry>>(&content)
+        && let Some(entry) = map.get(&key)
+    {
+        return Some((entry.grade.clone(), entry.risk_score));
     }
     None
 }

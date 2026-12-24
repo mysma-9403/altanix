@@ -14,8 +14,23 @@ All notable changes to this project are documented here. The format follows
 - Analyzer corpus cases for Java and C# (SQL and command injection, prepared statements).
 - `GEMINI_BASE_URL` to route Gemini requests through a gateway; configurable retry backoff.
 - Weekly `cargo audit` workflow and a minimum-supported-Rust check in CI.
+- Unknown keys in `.altanix.yml` are reported as warnings with a "did you mean" hint
+  instead of being silently ignored.
+
+### Security
+- Updated `url` to 2.5.9 (RUSTSEC-2026-0592, stack overflow on nested `blob:` URLs)
+  and moved off the yanked `pin-project-lite` 0.2.17.
 
 ### Changed
+- Minimum supported Rust is 1.88 (required by current dependencies); `cargo check` on
+  that toolchain runs in CI.
+- A repository without commits is reviewed from its staged files instead of
+  reporting "no changes"; running outside a git repository without `--diff-file`
+  is a clear error (exit 2) instead of a silent empty review.
+- A failed GitHub publish is reported with its cause and, inside GitHub Actions,
+  as a workflow warning annotation.
+- Diff files are decoded leniently: UTF-16 with a byte-order mark (PowerShell
+  redirection), a UTF-8 BOM and stray non-UTF-8 bytes no longer abort the scan.
 - Model answers are parsed leniently: quoted numbers, percentages, lower-case or
   synonymous categories and severities; malformed individual findings are skipped
   and counted instead of discarding the whole stage.

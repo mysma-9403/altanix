@@ -2,7 +2,7 @@
 name = "altanix"
 version = "0.3.0"
 edition = "2024"
-rust-version = "1.85"
+rust-version = "1.88"
 description = "Evidence-first code review for pull requests: deterministic analyzers (taint, deadlocks, CVE reachability, AI-slop guard) plus an LLM review that never fabricates findings. CLI, GitHub Action and MCP server."
 license = "MIT"
 repository = "https://github.com/mysma-9403/altanix"

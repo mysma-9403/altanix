@@ -8,7 +8,9 @@ wins:
 3. `.altanix.yml` in the repository root (also `.altanix.yaml`, `altanix.yml`, `.github/altanix.yml`),
 4. built-in defaults.
 
-`altanix init` writes a fully commented starter file.
+`altanix init` writes a fully commented starter file. Unknown keys in the file
+are ignored but reported as warnings, with a hint when a known key is close
+(`min_confidance` → `min_confidence`).
 
 ## `.altanix.yml`
 
@@ -47,10 +49,13 @@ wins:
 | Flag | Diff |
 | --- | --- |
 | default | `git diff <base>...HEAD` where `<base>` is `--base`, `GITHUB_BASE_REF`, the remote default branch (`origin/HEAD`), or the first of `origin/main`, `origin/master`, `origin/develop`, `main`, `master`, `develop`. Inside GitHub Actions with `--repo`/`--pr` the diff comes from the GitHub API instead. |
-| `--local` | uncommitted changes (`git diff HEAD`) |
+| `--local` | uncommitted changes (`git diff HEAD`; in a repository without commits, the staged files) |
 | `--staged` | staged changes |
 | `--diff-file FILE` | a unified diff |
 | `--diff-source github` | always fetch the pull request diff from the API |
+
+Outside a git repository only `--diff-file` works; the other modes exit with
+code 2 and say so.
 
 ## Project rules in practice
 

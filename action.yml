@@ -179,7 +179,7 @@ runs:
 
     - name: Upload SARIF to code scanning
       if: ${{ inputs.upload_sarif == 'true' }}
-      uses: github/codeql-action/upload-sarif@v3
+      uses: github/codeql-action/upload-sarif@v4
       continue-on-error: true
       with:
         sarif_file: ${{ inputs.working_directory }}/${{ inputs.sarif_file }}

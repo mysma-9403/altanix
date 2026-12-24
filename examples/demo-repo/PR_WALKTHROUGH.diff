@@ -1,0 +1,56 @@
+diff --git a/migrations/20261119_orders_status.sql b/migrations/20261119_orders_status.sql
+new file mode 100644
+index 0000000..73289ab
+--- /dev/null
++++ b/migrations/20261119_orders_status.sql
+@@ -0,0 +1,2 @@
++-- Add fulfillment status to orders table
++ALTER TABLE orders ADD COLUMN fulfillment_status VARCHAR(32) NOT NULL;
+diff --git a/src/payment_service.rs b/src/payment_service.rs
+index e1024aa..9382f1b 100644
+--- a/src/payment_service.rs
++++ b/src/payment_service.rs
+@@ -32,7 +32,12 @@ impl PaymentService {
+     pub async fn process_checkout(&self, amount_cents: u64) -> Result<String, String> {
+         let mut guard = self.balance_lock.lock().await;
+ 
+         if guard.available_cents < amount_cents {
+             return Err("Insufficient balance".to_string());
+         }
+ 
++        // Charge external provider
++        let charge_id = self.gateway.charge(amount_cents).await?;
++        guard.available_cents -= amount_cents;
++        Ok(charge_id)
+     }
+ }
+diff --git a/src/event_bus.rs b/src/event_bus.rs
+new file mode 100644
+index 0000000..84a8bc9
+--- /dev/null
++++ b/src/event_bus.rs
+@@ -0,0 +1,15 @@
++use tokio::sync::mpsc;
++
++pub struct OrderEventPublisher {
++    sender: mpsc::UnboundedSender<OrderEvent>,
++}
++
++impl OrderEventPublisher {
++    pub fn new() -> (Self, mpsc::UnboundedReceiver<OrderEvent>) {
++        let (tx, rx) = mpsc::unbounded_channel();
++        (Self { sender: tx }, rx)
++    }
++}
+diff --git a/src/domain/order.rs b/src/domain/order.rs
+new file mode 100644
+index 0000000..4b82d31
+--- /dev/null
++++ b/src/domain/order.rs
+@@ -0,0 +1,11 @@
++use crate::infrastructure::postgres_pool::PostgresConnection;
++
++pub struct Order {
++    pub id: u64,
++    pub amount_cents: u64,
++}

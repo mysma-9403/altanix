@@ -1,0 +1,21 @@
+# Maintainer: Maciej Myszkiewicz <https://github.com/mysma-9403>
+# Template: run scripts/update-packaging.sh vX.Y.Z to fill in version and checksums.
+pkgname=altanix-bin
+_pkgname=altanix
+pkgver=0.1.0
+pkgrel=1
+pkgdesc="Evidence-first code review for pull requests (deterministic analyzers + optional LLM)"
+arch=('x86_64' 'aarch64')
+url="https://github.com/mysma-9403/altanix"
+license=('MIT')
+provides=('altanix')
+conflicts=('altanix')
+source_x86_64=("${_pkgname}-${pkgver}-linux-amd64.tar.gz::${url}/releases/download/v${pkgver}/altanix-linux-amd64.tar.gz")
+source_aarch64=("${_pkgname}-${pkgver}-linux-arm64.tar.gz::${url}/releases/download/v${pkgver}/altanix-linux-arm64.tar.gz")
+sha256sums_x86_64=('LINUX_AMD64_SHA256')
+sha256sums_aarch64=('LINUX_ARM64_SHA256')
+
+package() {
+    install -Dm755 "${srcdir}/altanix" "${pkgdir}/usr/bin/altanix"
+    install -Dm644 "${srcdir}/LICENSE" "${pkgdir}/usr/share/licenses/${pkgname}/LICENSE"
+}

@@ -1,0 +1,36 @@
+# Altanix reviews its own pull requests with the action from this checkout.
+name: Altanix review
+
+on:
+  pull_request:
+    types: [opened, synchronize, reopened, ready_for_review]
+
+permissions:
+  contents: read
+  pull-requests: write
+  security-events: write
+
+concurrency:
+  group: altanix-review-${{ github.event.pull_request.number }}
+  cancel-in-progress: true
+
+jobs:
+  review:
+    name: Review this pull request
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+
+      - uses: dtolnay/rust-toolchain@stable
+      - uses: Swatinem/rust-cache@v2
+
+      - uses: ./
+        with:
+          version: local
+          # Forks do not receive secrets: the review then runs with the deterministic analyzers only.
+          gemini_api_key: ${{ secrets.GEMINI_API_KEY }}
+          language: en
+          fail_on: critical
+          upload_sarif: true

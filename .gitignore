@@ -1,0 +1,26 @@
+# Build output
+/target/
+
+# Review outputs written by `altanix scan` / `audit-repo`
+/.ai-review-output/
+/out/
+*.sarif
+altanix-compliance.json
+altanix-compliance.html
+
+# Local state of the self-hosted server
+/data/
+/secrets/
+.env
+*.pem
+
+# Private, non-public material (business documents, outreach logs, drafts)
+/_private/
+/scratch/
+/reports/
+
+# Editors and OS
+.idea/
+.vscode/
+.DS_Store
+*.log

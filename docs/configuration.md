@@ -1,0 +1,65 @@
+# Configuration
+
+Altanix reads settings from four places. The first one that defines a value
+wins:
+
+1. command-line flags (`altanix scan --help`),
+2. environment variables,
+3. `.altanix.yml` in the repository root (also `.altanix.yaml`, `altanix.yml`, `.github/altanix.yml`),
+4. built-in defaults.
+
+`altanix init` writes a fully commented starter file.
+
+## `.altanix.yml`
+
+| Key | Type | Default | Flag / environment variable | Meaning |
+| --- | --- | --- | --- | --- |
+| `language` | `en` `pl` `de` `es` `fr` `auto` | `en` | `--language`, `ALTANIX_LANGUAGE` | Language of comments, summaries and reports. `auto` lets the model follow the repository. |
+| `min_confidence` | 0.0-1.0 | `0.80` | `--min-confidence`, `ALTANIX_MIN_CONFIDENCE` | Findings below this confidence are never published. Deterministic findings carry fixed confidences between 0.80 and 0.90. |
+| `fail_on` | `none` `low` `medium` `high` `critical` | `none` (action: `critical`) | `--fail-on`, `ALTANIX_FAIL_ON` | Exit with code 1 when a finding of at least this severity exists. |
+| `request_changes_on` | severity or `none` | `none` | `--request-changes-on`, `ALTANIX_REQUEST_CHANGES_ON` | Submit the GitHub review as "Request changes" at this severity; otherwise every review is a neutral comment. |
+| `ignore` | list of globs | `[]` | `--ignore GLOB` (repeatable) | Paths that never reach the reviewer. gitignore-like: `dir/` means the whole directory, a pattern without `/` matches at any depth. Generated, vendored, binary and lock files are always skipped. |
+| `rules` | list of strings | `[]` | `--rule TEXT` (repeatable) | Repository invariants injected into every prompt. `never suggest X` also suppresses comments mentioning X and rejects code suggestions containing it; `no unwrap` and `no clone` reject suggestions that add them. |
+| `guidelines` | multi-line string | none | | Free-form architecture notes appended to the repository context of every prompt. |
+| `llm.provider` | `auto` `gemini` `openai-compatible` `none` | `auto` | `--llm-provider`, `ALTANIX_LLM_PROVIDER` | `auto` uses an OpenAI-compatible endpoint when `LLM_BASE_URL` is set and Gemini when `GEMINI_API_KEY` is set (in that order); `none` disables the LLM stages. |
+| `llm.model` | string | provider default | `--model`, `ALTANIX_MODEL`, `GEMINI_MODEL`, `LLM_MODEL` | Model name. |
+| `llm.base_url` | URL | none | `--llm-base-url`, `LLM_BASE_URL` | OpenAI-compatible chat completions endpoint. |
+| `llm.api_key_env` | string | none | `--llm-api-key`, `LLM_API_KEY`, `--gemini-api-key`, `GEMINI_API_KEY` | Name of the environment variable that holds the key (keys never belong in the file). |
+| `llm.timeout_secs` | integer | `90` | `ALTANIX_LLM_TIMEOUT_SECS` | Per-request timeout. |
+| `stages.triage` … `stages.tests` | booleans | all `true` | `--no-docs`, `--no-tests` | Enable or disable individual LLM stages. |
+| `max_diff_chars` | integer | `160000` | `--max-diff-chars`, `ALTANIX_MAX_DIFF_CHARS` | Character budget for the decorated diff sent to the model. Larger diffs are trimmed by priority (source files first) and the omitted files are listed in the review. |
+| `max_comments` | integer | unlimited | `--max-comments` | Cap on inline comments; the rest stays in the JSON and SARIF reports and a notice says how many were held back. |
+
+## Other environment variables
+
+| Variable | Purpose |
+| --- | --- |
+| `GITHUB_TOKEN` | Reading the pull request diff and publishing the review. Set automatically in GitHub Actions. |
+| `GITHUB_REPOSITORY`, `GITHUB_BASE_REF`, `GITHUB_REF` | Set by GitHub Actions; used to find the repository, base branch and pull request number. |
+| `GITHUB_API_URL` | GitHub Enterprise Server API endpoint (set automatically on GHES runners). |
+| `ALTANIX_CACHE_DIR` | Where repository graph snapshots and learned rules are cached (default: platform cache directory). |
+| `ALTANIX_PROMPTS_DIR` | Directory with prompt overrides; files are named like the embedded prompts (`01_triage_prompt.md`, …). |
+| `RUST_LOG` | Log filter, e.g. `altanix=debug`. `-v` / `-q` adjust the default. |
+
+## Diff sources
+
+| Flag | Diff |
+| --- | --- |
+| default | `git diff <base>...HEAD` where `<base>` is `--base`, `GITHUB_BASE_REF`, the remote default branch (`origin/HEAD`), or the first of `origin/main`, `origin/master`, `origin/develop`, `main`, `master`, `develop`. Inside GitHub Actions with `--repo`/`--pr` the diff comes from the GitHub API instead. |
+| `--local` | uncommitted changes (`git diff HEAD`) |
+| `--staged` | staged changes |
+| `--diff-file FILE` | a unified diff |
+| `--diff-source github` | always fetch the pull request diff from the API |
+
+## Project rules in practice
+
+```yaml
+rules:
+  - "never suggest Box<dyn Read>; PacketIter borrows &[u8] zero-copy"
+  - "never suggest replacing tokio::sync::Mutex with std::sync::Mutex in async code"
+  - "no unwrap in src/ outside tests"
+```
+
+Rules are shown to the model as mandatory, matched against generated comments
+(the phrase after `never suggest` is looked up case-insensitively) and against
+code suggestions before publication.

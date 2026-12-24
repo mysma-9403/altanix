@@ -1,0 +1,40 @@
+# yaml-language-server: $schema=https://aka.ms/winget-manifest.singleton.1.6.0.schema.json
+# Template: run scripts/update-packaging.sh vX.Y.Z to fill in version and checksum.
+PackageIdentifier: Altanix.Altanix
+PackageVersion: 0.1.0
+PackageLocale: en-US
+Publisher: Maciej Myszkiewicz
+PublisherUrl: https://github.com/mysma-9403
+PublisherSupportUrl: https://github.com/mysma-9403/altanix/issues
+Author: Maciej Myszkiewicz
+PackageName: Altanix
+PackageUrl: https://github.com/mysma-9403/altanix
+License: MIT
+LicenseUrl: https://github.com/mysma-9403/altanix/blob/main/LICENSE
+ShortDescription: Evidence-first code review for pull requests (deterministic analyzers + optional LLM).
+Description: >-
+  Altanix reviews diffs and pull requests with deterministic analyzers (taint flows,
+  lock hazards, dependency advisories, AI-generated-code smells, architecture contracts)
+  and an optional LLM review that is anchored to real diff lines and never fabricates
+  findings. Works as a CLI, GitHub Action, GitLab CI step and MCP server.
+Moniker: altanix
+Tags:
+  - code-review
+  - static-analysis
+  - security
+  - sarif
+  - rust
+  - github-action
+Commands:
+  - altanix
+Installers:
+  - Architecture: x64
+    InstallerType: zip
+    NestedInstallerType: portable
+    NestedInstallerFiles:
+      - RelativeFilePath: altanix.exe
+        PortableCommandAlias: altanix
+    InstallerUrl: https://github.com/mysma-9403/altanix/releases/download/v0.1.0/altanix-windows-amd64.zip
+    InstallerSha256: WINDOWS_AMD64_SHA256
+ManifestType: singleton
+ManifestVersion: 1.6.0

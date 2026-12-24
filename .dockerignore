@@ -1,0 +1,10 @@
+target/
+_private/
+data/
+scratch/
+reports/
+.ai-review-output/
+.git/
+.idea/
+*.pem
+.env

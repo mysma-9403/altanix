@@ -1,0 +1,81 @@
+# Models and providers
+
+Altanix works without a model. When one is configured, five stages ask it for
+structured JSON: triage, deep review, security audit, documentation and test
+generation. The deterministic analyzers run in every case.
+
+## Providers
+
+### Google Gemini
+
+```bash
+export GEMINI_API_KEY=...
+export GEMINI_MODEL=gemini-flash-latest   # optional
+altanix scan
+```
+
+Default model `gemini-flash-latest`; when it fails the request is retried with
+`gemini-flash-lite-latest`. `Retry-After` headers on HTTP 429 are honoured
+(capped at 30 seconds).
+
+### OpenAI-compatible endpoints
+
+Anything that speaks `POST /v1/chat/completions` with `response_format: json_object`:
+
+```bash
+# Ollama
+ollama pull qwen2.5-coder:14b
+export LLM_BASE_URL=http://localhost:11434/v1
+export LLM_MODEL=qwen2.5-coder:14b
+
+# vLLM / LM Studio / LiteLLM: same variables, point at the server
+
+# OpenAI
+export LLM_BASE_URL=https://api.openai.com/v1
+export LLM_MODEL=gpt-4.1-mini
+export LLM_API_KEY=sk-...
+```
+
+When both an OpenAI-compatible endpoint and a Gemini key are configured, the
+endpoint is tried first and Gemini is the fallback. Use `--llm-provider` to
+force one of them.
+
+### None
+
+`--llm-provider none` (or `llm.provider: none` in `.altanix.yml`) runs only
+the deterministic analyzers. The review's notices say so.
+
+## Reliability rules
+
+- **Timeouts and retries.** 90 seconds per request (`ALTANIX_LLM_TIMEOUT_SECS`),
+  three attempts with exponential backoff and jitter on network errors and on
+  HTTP 408/425/429/5xx. 4xx errors other than those fail the provider at once.
+- **JSON validation.** The answer must be one JSON object. Markdown fences and
+  surrounding prose are stripped; if the result is still invalid the model is
+  asked once to repair its own answer.
+- **Schema validation.** An answer that does not match the expected schema
+  skips the stage and leaves a notice; it is never partially trusted.
+- **No fabrication.** When every provider fails, the stage is skipped and the
+  notice explains why. Canned answers exist only behind `--mock`, which prints
+  `mock` in the engines list.
+- **Anchoring.** Line numbers in model findings are checked against the diff;
+  see the README for the snapping and demotion rules.
+
+## What is sent to the model
+
+- The decorated diff of reviewable files (`+ 123 | code` lines with exact line
+  numbers), after generated, vendored, binary and lock files were removed and
+  the character budget was applied.
+- Repository context: README excerpt, engineering guidelines (`CLAUDE.md`,
+  `AGENTS.md`, `CONTRIBUTING.md`, `.altanix.yml` guidelines), detected
+  conventions, learned rules, modified symbols and their callers, hot-path
+  alerts and a whole-repository graph summary.
+- For the security stage, the OSV.dev advisories for changed dependencies.
+
+Nothing else: no file contents outside the diff, no environment variables.
+
+## Prompt overrides
+
+Prompts live in `prompts/` and are compiled into the binary. To tune a stage,
+copy the file into a directory and pass `--prompts-dir DIR` (or
+`ALTANIX_PROMPTS_DIR`). Keep the JSON schema at the end of each prompt intact.

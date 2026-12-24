@@ -1,0 +1,192 @@
+name: 'Altanix Code Review'
+description: 'Evidence-first code review for pull requests: deterministic analyzers (taint flows, deadlocks, dependency advisories, AI-slop guard) plus an optional LLM review that never fabricates findings.'
+author: 'Maciej Myszkiewicz'
+branding:
+  icon: 'feather'
+  color: 'green'
+
+inputs:
+  version:
+    description: 'Altanix release to install (vX.Y.Z, "latest" or "local" to build from this checkout). Defaults to the version matching this action ref.'
+    required: false
+    default: ''
+  gemini_api_key:
+    description: 'Google Gemini API key. Without any model Altanix runs its deterministic analyzers only.'
+    required: false
+    default: ''
+  llm_base_url:
+    description: 'OpenAI-compatible chat completions endpoint (Ollama, vLLM, LM Studio, LiteLLM, OpenAI) for a self-hosted or third-party model.'
+    required: false
+    default: ''
+  llm_api_key:
+    description: 'Bearer token for llm_base_url.'
+    required: false
+    default: ''
+  model:
+    description: 'Model name (Gemini model, or the model served by llm_base_url).'
+    required: false
+    default: ''
+  llm_provider:
+    description: 'auto, gemini, openai-compatible or none.'
+    required: false
+    default: 'auto'
+  github_token:
+    description: 'Token used to read the pull request and publish the review.'
+    required: false
+    default: ${{ github.token }}
+  language:
+    description: 'Language of the review: en, pl, de, es, fr or auto.'
+    required: false
+    default: 'en'
+  min_confidence:
+    description: 'Minimum confidence (0.0-1.0) for a finding to be reported. Empty = .altanix.yml or 0.80.'
+    required: false
+    default: ''
+  fail_on:
+    description: 'Fail the job when a finding of at least this severity exists: none, low, medium, high, critical.'
+    required: false
+    default: 'critical'
+  request_changes_on:
+    description: 'Submit the review as "Request changes" when a finding of at least this severity exists (none disables).'
+    required: false
+    default: 'none'
+  publish:
+    description: 'Publish the review on the pull request.'
+    required: false
+    default: 'true'
+  upload_sarif:
+    description: 'Upload the SARIF report to GitHub code scanning (needs security-events: write).'
+    required: false
+    default: 'false'
+  sarif_file:
+    description: 'Path of the SARIF report.'
+    required: false
+    default: 'altanix.sarif'
+  report_dir:
+    description: 'Directory for the JSON and HTML reports.'
+    required: false
+    default: '.ai-review-output'
+  working_directory:
+    description: 'Directory of the repository checkout to review.'
+    required: false
+    default: '.'
+  extra_args:
+    description: 'Additional arguments appended to `altanix scan` (for example "--max-comments 20 --no-tests").'
+    required: false
+    default: ''
+
+outputs:
+  risk_score:
+    description: 'Risk score 1 (clean) to 10 (critical findings).'
+    value: ${{ steps.scan.outputs.risk_score }}
+  critical_count:
+    description: 'Number of CRITICAL findings.'
+    value: ${{ steps.scan.outputs.critical_count }}
+  high_count:
+    description: 'Number of HIGH findings.'
+    value: ${{ steps.scan.outputs.high_count }}
+  findings_count:
+    description: 'Total number of inline findings.'
+    value: ${{ steps.scan.outputs.findings_count }}
+  max_severity:
+    description: 'Highest severity present (none, low, medium, high, critical).'
+    value: ${{ steps.scan.outputs.max_severity }}
+  security_audit_passed:
+    description: 'true when no HIGH or CRITICAL security findings exist.'
+    value: ${{ steps.scan.outputs.security_audit_passed }}
+  report_json:
+    description: 'Path of the JSON report.'
+    value: ${{ steps.scan.outputs.report_json }}
+  report_html:
+    description: 'Path of the HTML report.'
+    value: ${{ steps.scan.outputs.report_html }}
+  sarif_file:
+    description: 'Path of the SARIF report.'
+    value: ${{ steps.scan.outputs.sarif_file }}
+  published:
+    description: 'true when the review was posted on the pull request.'
+    value: ${{ steps.scan.outputs.published }}
+  summary:
+    description: 'Markdown summary of the review.'
+    value: ${{ steps.scan.outputs.summary }}
+  exit_code:
+    description: '0 clean, 1 findings at or above fail_on, 2 runtime error.'
+    value: ${{ steps.scan.outputs.exit_code }}
+
+runs:
+  using: 'composite'
+  steps:
+    - name: Install Altanix
+      id: install
+      shell: bash
+      env:
+        ALTANIX_VERSION: ${{ inputs.version }}
+        ACTION_REF: ${{ github.action_ref }}
+        ACTION_REPO: ${{ github.action_repository }}
+        ACTION_PATH: ${{ github.action_path }}
+        GH_TOKEN: ${{ inputs.github_token }}
+      run: bash "${ACTION_PATH}/action/install.sh"
+
+    - name: Review the pull request
+      id: scan
+      shell: bash
+      working-directory: ${{ inputs.working_directory }}
+      env:
+        GEMINI_API_KEY: ${{ inputs.gemini_api_key }}
+        LLM_BASE_URL: ${{ inputs.llm_base_url }}
+        LLM_API_KEY: ${{ inputs.llm_api_key }}
+        ALTANIX_MODEL: ${{ inputs.model }}
+        ALTANIX_LLM_PROVIDER: ${{ inputs.llm_provider }}
+        GITHUB_TOKEN: ${{ inputs.github_token }}
+        ALTANIX_LANGUAGE: ${{ inputs.language }}
+        ALTANIX_MIN_CONFIDENCE: ${{ inputs.min_confidence }}
+        ALTANIX_FAIL_ON: ${{ inputs.fail_on }}
+        ALTANIX_REQUEST_CHANGES_ON: ${{ inputs.request_changes_on }}
+        REPORT_DIR: ${{ inputs.report_dir }}
+        SARIF_FILE: ${{ inputs.sarif_file }}
+        PUBLISH: ${{ inputs.publish }}
+        EXTRA_ARGS: ${{ inputs.extra_args }}
+        PR_NUMBER: ${{ github.event.pull_request.number }}
+      run: |
+        set -uo pipefail
+        args=(scan
+          --output "${REPORT_DIR}/review_result.json"
+          --html-output "${REPORT_DIR}/review_report.html"
+          --sarif-output "${SARIF_FILE}")
+        if [ -n "${PR_NUMBER}" ]; then
+          args+=(--pr "${PR_NUMBER}")
+        fi
+        if [ "${PUBLISH}" != "true" ]; then
+          args+=(--no-publish)
+        fi
+        if [ -n "${EXTRA_ARGS}" ]; then
+          # shellcheck disable=SC2206
+          args+=(${EXTRA_ARGS})
+        fi
+        altanix "${args[@]}"
+        code=$?
+        echo "exit_code=${code}" >> "${GITHUB_OUTPUT}"
+        echo "${code}" > "${RUNNER_TEMP}/altanix_exit_code"
+        if [ "${code}" -eq 2 ]; then
+          echo "::error title=Altanix::the review could not be completed (see the log above)"
+          exit 2
+        fi
+
+    - name: Upload SARIF to code scanning
+      if: ${{ inputs.upload_sarif == 'true' }}
+      uses: github/codeql-action/upload-sarif@v3
+      continue-on-error: true
+      with:
+        sarif_file: ${{ inputs.working_directory }}/${{ inputs.sarif_file }}
+        category: altanix
+
+    - name: Enforce the quality gate
+      shell: bash
+      env:
+        FAIL_ON: ${{ inputs.fail_on }}
+      run: |
+        code=$(cat "${RUNNER_TEMP}/altanix_exit_code" 2>/dev/null || echo 0)
+        if [ "${code}" -ne 0 ]; then
+          echo "::error title=Altanix::findings at or above the '${FAIL_ON}' threshold were reported; see the pull request review or the job summary"
+          exit "${code}"
+        fi

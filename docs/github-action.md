@@ -1,0 +1,119 @@
+# GitHub Action
+
+`mysma-9403/altanix` is a composite action. It installs a prebuilt release
+binary (verified against `SHA256SUMS`), runs `altanix scan` against the pull
+request and, if asked, uploads SARIF to code scanning. No Rust toolchain is
+needed on the runner; when no binary exists for the platform it falls back to
+`cargo install`.
+
+## Minimal workflow
+
+```yaml
+name: Altanix code review
+on:
+  pull_request:
+    types: [opened, synchronize, reopened, ready_for_review]
+permissions:
+  contents: read
+  pull-requests: write
+jobs:
+  review:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+      - uses: mysma-9403/altanix@v0
+        with:
+          gemini_api_key: ${{ secrets.GEMINI_API_KEY }}
+```
+
+Pin a release (`@v0.1.0`) for reproducibility, or `@v0` to follow compatible
+updates (the release workflow moves the major tag).
+
+## Inputs
+
+| Input | Default | Description |
+| --- | --- | --- |
+| `version` | matches the action ref | Release to install: `vX.Y.Z`, `latest`, or `local` to build the action's own checkout. |
+| `gemini_api_key` | | Google Gemini key. Without any model the deterministic analyzers run alone. |
+| `llm_base_url` | | OpenAI-compatible endpoint (Ollama, vLLM, LM Studio, LiteLLM, OpenAI). |
+| `llm_api_key` | | Bearer token for `llm_base_url`. |
+| `model` | provider default | Model name. |
+| `llm_provider` | `auto` | `auto`, `gemini`, `openai-compatible`, `none`. |
+| `github_token` | `${{ github.token }}` | Token for reading the PR and publishing the review. |
+| `language` | `en` | `en`, `pl`, `de`, `es`, `fr`, `auto`. |
+| `min_confidence` | config or `0.80` | Confidence threshold. |
+| `fail_on` | `critical` | Fail the job at this severity (`none` disables the gate). |
+| `request_changes_on` | `none` | Submit as "Request changes" at this severity. |
+| `publish` | `true` | Post the review on the pull request. |
+| `upload_sarif` | `false` | Upload SARIF to code scanning (needs `security-events: write`). |
+| `sarif_file` | `altanix.sarif` | SARIF path. |
+| `report_dir` | `.ai-review-output` | JSON and HTML report directory. |
+| `working_directory` | `.` | Repository checkout to review (monorepos). |
+| `extra_args` | | Appended to `altanix scan`, e.g. `--max-comments 20 --no-tests`. |
+
+`.altanix.yml` in the repository is honoured; inputs override it.
+
+## Outputs
+
+`risk_score`, `critical_count`, `high_count`, `findings_count`, `max_severity`,
+`security_audit_passed`, `report_json`, `report_html`, `sarif_file`,
+`published`, `summary` (Markdown) and `exit_code`.
+
+```yaml
+      - id: altanix
+        uses: mysma-9403/altanix@v0
+      - if: steps.altanix.outputs.critical_count != '0'
+        run: echo "::warning::${{ steps.altanix.outputs.critical_count }} critical finding(s)"
+```
+
+## What the job produces
+
+- One pull request review with inline comments (refreshed in place on new
+  commits, older revisions collapsed), submitted as a comment or as "Request
+  changes" depending on `request_changes_on`.
+- Workflow annotations on the changed lines (`error` for CRITICAL and HIGH,
+  `warning` for MEDIUM, `notice` for LOW and for run notices).
+- A job summary with the same Markdown as the review.
+- JSON and HTML reports in `report_dir`; upload them with
+  `actions/upload-artifact` if you want to keep them.
+- Optionally SARIF in the Security tab.
+
+The gate (`fail_on`) is enforced after SARIF upload, so the upload happens even
+when the job fails. Exit code 2 (the review could not run) fails the step
+immediately.
+
+## Pull requests from forks
+
+GitHub gives `pull_request` jobs from forks a read-only token and no secrets.
+Altanix detects the missing write permission, keeps the job green, writes the
+review to the job summary and annotations, and reports the situation. If you
+want inline comments on fork PRs, run the action in a `pull_request_target`
+workflow and check out the PR head explicitly; read GitHub's guidance on the
+security implications first.
+
+## Self-hosted models in CI
+
+```yaml
+      - uses: mysma-9403/altanix@v0
+        with:
+          llm_base_url: http://ollama.internal:11434/v1
+          model: qwen2.5-coder:32b
+```
+
+The diff never leaves your infrastructure; only package names of changed lock
+files are sent to OSV.dev.
+
+## GitLab CI
+
+```yaml
+altanix:
+  image: ghcr.io/mysma-9403/altanix:latest
+  script:
+    - altanix review-mr --project-id "$CI_PROJECT_PATH" --mr "$CI_MERGE_REQUEST_IID" --base-url "$CI_SERVER_URL" --fail-on high
+  rules:
+    - if: $CI_PIPELINE_SOURCE == "merge_request_event"
+```
+
+Set `GITLAB_TOKEN` (API scope) and a model key as CI variables.

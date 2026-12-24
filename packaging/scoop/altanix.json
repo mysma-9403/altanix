@@ -1,0 +1,26 @@
+{
+  "version": "0.1.0",
+  "description": "Evidence-first code review for pull requests (deterministic analyzers + optional LLM)",
+  "homepage": "https://github.com/mysma-9403/altanix",
+  "license": "MIT",
+  "architecture": {
+    "64bit": {
+      "url": "https://github.com/mysma-9403/altanix/releases/download/v0.1.0/altanix-windows-amd64.zip",
+      "hash": "WINDOWS_AMD64_SHA256"
+    }
+  },
+  "bin": "altanix.exe",
+  "checkver": {
+    "github": "https://github.com/mysma-9403/altanix"
+  },
+  "autoupdate": {
+    "architecture": {
+      "64bit": {
+        "url": "https://github.com/mysma-9403/altanix/releases/download/v$version/altanix-windows-amd64.zip"
+      }
+    },
+    "hash": {
+      "url": "https://github.com/mysma-9403/altanix/releases/download/v$version/SHA256SUMS"
+    }
+  }
+}

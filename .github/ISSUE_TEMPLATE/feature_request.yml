@@ -1,0 +1,30 @@
+name: Feature request
+description: A new analyzer, integration or option
+labels: [enhancement]
+body:
+  - type: textarea
+    id: problem
+    attributes:
+      label: What problem would this solve?
+      description: Describe the review situation, ideally with an example change that should (or should not) be flagged.
+    validations:
+      required: true
+  - type: textarea
+    id: proposal
+    attributes:
+      label: Proposed behaviour
+    validations:
+      required: true
+  - type: dropdown
+    id: area
+    attributes:
+      label: Area
+      options:
+        - Deterministic analyzer
+        - LLM stage or prompt
+        - GitHub Action / CI
+        - CLI / configuration
+        - Outputs (SARIF, HTML, Markdown)
+        - Self-hosted server
+        - MCP server
+        - Documentation

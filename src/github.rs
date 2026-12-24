@@ -1,0 +1,930 @@
+//! GitHub REST client: pull request diffs, repository context, check runs and
+//! one-shot review publication.
+//!
+//! Publishing is designed to never lose information: a review that GitHub
+//! rejects for inline placement is re-posted with the findings folded into the
+//! summary, and a token without write access (pull requests from forks) is
+//! reported instead of failing the whole run.
+
+use crate::models::{GitHubBatchComment, GitHubReviewRequest, PullRequestReviewOutput, Severity};
+use crate::summary::{REVIEW_MARKER, SummaryOptions, render_review_markdown};
+use anyhow::{Context, Result};
+use chrono::Utc;
+use serde::{Deserialize, Serialize};
+use std::sync::Arc;
+use std::sync::atomic::{AtomicBool, Ordering};
+use std::time::Duration;
+use tracing::{info, warn};
+
+/// Hidden marker embedded in every inline comment Altanix posts.
+pub const INLINE_MARKER: &str = "<!-- altanix-inline -->";
+
+#[derive(Debug, Serialize)]
+struct CreateCheckRunRequest {
+    name: String,
+    head_sha: String,
+    status: String,
+    started_at: String,
+}
+
+#[derive(Debug, Deserialize)]
+struct CheckRunResponse {
+    id: u64,
+}
+
+#[derive(Debug, Serialize)]
+struct CompleteCheckRunRequest {
+    name: String,
+    status: String,
+    conclusion: String,
+    completed_at: String,
+    output: CheckRunOutput,
+}
+
+#[derive(Debug, Serialize)]
+struct CheckRunOutput {
+    title: String,
+    summary: String,
+}
+
+/// How a review should be published.
+#[derive(Debug, Clone)]
+pub struct PublishOptions<'a> {
+    pub language: &'a str,
+    pub min_confidence: f64,
+    /// Submit as "Request changes" when a finding of at least this severity exists.
+    pub request_changes_on: Option<Severity>,
+    /// Mention handle of a self-hosted bot that listens for `learn:` / `review` commands.
+    pub bot_mention: Option<&'a str>,
+    pub include_tests: bool,
+    /// Build the payload but do not send it.
+    pub dry_run: bool,
+}
+
+impl<'a> PublishOptions<'a> {
+    /// Defaults for the self-hosted bot (keeps the historical behaviour).
+    pub fn bot(language: &'a str) -> Self {
+        Self {
+            language,
+            min_confidence: 0.80,
+            request_changes_on: Some(Severity::Critical),
+            bot_mention: Some("@altanix-bot"),
+            include_tests: true,
+            dry_run: false,
+        }
+    }
+}
+
+/// What happened when publishing.
+#[derive(Debug, Clone, Default)]
+pub struct PublishReport {
+    pub posted: bool,
+    pub inline_comments: usize,
+    pub skipped_duplicates: usize,
+    pub event: String,
+    pub updated_in_place: bool,
+    pub review_url: Option<String>,
+    /// Human readable note when something non-fatal happened (fallback path, missing permission).
+    pub note: Option<String>,
+}
+
+/// GitHub API client.
+pub struct GitHubClient {
+    client: reqwest::Client,
+    token: Option<String>,
+    api_base: String,
+}
+
+impl GitHubClient {
+    /// Uses `GITHUB_API_URL` when present (GitHub Enterprise Server runners set it).
+    pub fn new(token: Option<String>) -> Self {
+        let api_base = std::env::var("GITHUB_API_URL")
+            .ok()
+            .map(|s| s.trim().trim_end_matches('/').to_string())
+            .filter(|s| !s.is_empty())
+            .unwrap_or_else(|| "https://api.github.com".to_string());
+        Self::with_api_base(token, api_base)
+    }
+
+    pub fn with_api_base(token: Option<String>, api_base: impl Into<String>) -> Self {
+        let client = reqwest::Client::builder()
+            .timeout(Duration::from_secs(30))
+            .user_agent(concat!("altanix/", env!("CARGO_PKG_VERSION")))
+            .build()
+            .unwrap_or_default();
+        Self {
+            client,
+            token: token
+                .map(|t| t.trim().to_string())
+                .filter(|t| !t.is_empty()),
+            api_base: api_base.into(),
+        }
+    }
+
+    pub fn has_token(&self) -> bool {
+        self.token.is_some()
+    }
+
+    fn headers(&self) -> reqwest::header::HeaderMap {
+        let mut headers = reqwest::header::HeaderMap::new();
+        headers.insert(
+            reqwest::header::ACCEPT,
+            "application/vnd.github+json".parse().unwrap(),
+        );
+        headers.insert("X-GitHub-Api-Version", "2022-11-28".parse().unwrap());
+        if let Some(tok) = &self.token {
+            if let Ok(value) = format!("Bearer {tok}").parse() {
+                headers.insert(reqwest::header::AUTHORIZATION, value);
+            }
+        }
+        headers
+    }
+
+    /// Raw unified diff of a pull request (computed by GitHub against the merge base).
+    pub async fn fetch_pr_diff(&self, owner: &str, repo: &str, pull_number: u64) -> Result<String> {
+        let url = format!("{}/repos/{owner}/{repo}/pulls/{pull_number}", self.api_base);
+        let mut headers = self.headers();
+        headers.insert(
+            reqwest::header::ACCEPT,
+            "application/vnd.github.v3.diff".parse().unwrap(),
+        );
+        let response = self
+            .client
+            .get(&url)
+            .headers(headers)
+            .send()
+            .await
+            .context("request for the pull request diff failed")?;
+        if !response.status().is_success() {
+            anyhow::bail!(
+                "could not fetch the diff of PR #{pull_number}: HTTP {} (is GITHUB_TOKEN set and allowed to read this repository?)",
+                response.status()
+            );
+        }
+        Ok(response.text().await?)
+    }
+
+    /// `(head_sha, base_ref)` of a pull request.
+    pub async fn fetch_pr_details(
+        &self,
+        owner: &str,
+        repo: &str,
+        pull_number: u64,
+    ) -> Result<(String, String)> {
+        let url = format!("{}/repos/{owner}/{repo}/pulls/{pull_number}", self.api_base);
+        let resp = self
+            .client
+            .get(&url)
+            .headers(self.headers())
+            .send()
+            .await
+            .context("request for pull request details failed")?;
+        if !resp.status().is_success() {
+            anyhow::bail!(
+                "could not fetch details of PR #{pull_number}: HTTP {}",
+                resp.status()
+            );
+        }
+        let json: serde_json::Value = resp.json().await?;
+        let head_sha = json["head"]["sha"].as_str().unwrap_or("").to_string();
+        let base_ref = json["base"]["ref"].as_str().unwrap_or("main").to_string();
+        Ok((head_sha, base_ref))
+    }
+
+    /// Title and body of a pull request (used as intent context for the review).
+    pub async fn fetch_pr_title_and_body(
+        &self,
+        owner: &str,
+        repo: &str,
+        pull_number: u64,
+    ) -> Result<(Option<String>, Option<String>)> {
+        let url = format!("{}/repos/{owner}/{repo}/pulls/{pull_number}", self.api_base);
+        let resp = self.client.get(&url).headers(self.headers()).send().await?;
+        if !resp.status().is_success() {
+            anyhow::bail!("HTTP {}", resp.status());
+        }
+        let json: serde_json::Value = resp.json().await?;
+        Ok((
+            json["title"].as_str().map(str::to_string),
+            json["body"]
+                .as_str()
+                .map(|b| b.chars().take(4_000).collect()),
+        ))
+    }
+
+    /// Adds an emoji reaction (`eyes`, `rocket`, `+1`, ...) to an issue or PR comment.
+    pub async fn add_comment_reaction(
+        &self,
+        owner: &str,
+        repo: &str,
+        comment_id: u64,
+        content: &str,
+    ) -> Result<()> {
+        if self.token.is_none() {
+            return Ok(());
+        }
+        let url = format!(
+            "{}/repos/{owner}/{repo}/issues/comments/{comment_id}/reactions",
+            self.api_base
+        );
+        let _ = self
+            .client
+            .post(&url)
+            .headers(self.headers())
+            .json(&serde_json::json!({ "content": content }))
+            .send()
+            .await;
+        Ok(())
+    }
+
+    /// Posts a plain comment in the pull request conversation.
+    pub async fn post_pr_comment(
+        &self,
+        owner: &str,
+        repo: &str,
+        issue_number: u64,
+        body: &str,
+    ) -> Result<()> {
+        if self.token.is_none() {
+            return Ok(());
+        }
+        let url = format!(
+            "{}/repos/{owner}/{repo}/issues/{issue_number}/comments",
+            self.api_base
+        );
+        let _ = self
+            .client
+            .post(&url)
+            .headers(self.headers())
+            .json(&serde_json::json!({ "body": body }))
+            .send()
+            .await;
+        Ok(())
+    }
+
+    /// Creates an in-progress check run.
+    pub async fn create_check_run(
+        &self,
+        owner: &str,
+        repo: &str,
+        head_sha: &str,
+    ) -> Result<Option<u64>> {
+        if self.token.is_none() {
+            info!("no GitHub token: skipping check run creation");
+            return Ok(None);
+        }
+        let url = format!("{}/repos/{owner}/{repo}/check-runs", self.api_base);
+        let payload = CreateCheckRunRequest {
+            name: "Altanix Code Review".to_string(),
+            head_sha: head_sha.to_string(),
+            status: "in_progress".to_string(),
+            started_at: Utc::now().to_rfc3339(),
+        };
+        let resp = self
+            .client
+            .post(&url)
+            .headers(self.headers())
+            .json(&payload)
+            .send()
+            .await
+            .context("creating the check run failed")?;
+        if resp.status().is_success() {
+            let data: CheckRunResponse = resp.json().await?;
+            info!(check_run_id = data.id, "check run created");
+            Ok(Some(data.id))
+        } else {
+            warn!(status = %resp.status(), "could not create the check run");
+            Ok(None)
+        }
+    }
+
+    /// Completes a check run.
+    pub async fn complete_check_run(
+        &self,
+        owner: &str,
+        repo: &str,
+        check_run_id: u64,
+        success: bool,
+        title: &str,
+        summary: &str,
+    ) -> Result<()> {
+        if self.token.is_none() {
+            return Ok(());
+        }
+        let url = format!(
+            "{}/repos/{owner}/{repo}/check-runs/{check_run_id}",
+            self.api_base
+        );
+        let conclusion = if success { "success" } else { "failure" };
+        let payload = CompleteCheckRunRequest {
+            name: "Altanix Code Review".to_string(),
+            status: "completed".to_string(),
+            conclusion: conclusion.to_string(),
+            completed_at: Utc::now().to_rfc3339(),
+            output: CheckRunOutput {
+                title: title.to_string(),
+                summary: summary.chars().take(60_000).collect(),
+            },
+        };
+        let resp = self
+            .client
+            .patch(&url)
+            .headers(self.headers())
+            .json(&payload)
+            .send()
+            .await
+            .context("completing the check run failed")?;
+        if resp.status().is_success() {
+            info!(check_run_id, conclusion, "check run completed");
+        } else {
+            warn!(status = %resp.status(), "could not complete the check run");
+        }
+        Ok(())
+    }
+
+    /// Historical entry point used by the self-hosted bot.
+    pub async fn submit_batch_review(
+        &self,
+        owner: &str,
+        repo: &str,
+        pull_number: u64,
+        review_output: &PullRequestReviewOutput,
+        cancel_token: Option<Arc<AtomicBool>>,
+        language: &str,
+    ) -> Result<()> {
+        self.publish_review(
+            owner,
+            repo,
+            pull_number,
+            review_output,
+            cancel_token,
+            &PublishOptions::bot(language),
+        )
+        .await
+        .map(|_| ())
+    }
+
+    /// Publishes the summary and all inline findings as one pull request review.
+    pub async fn publish_review(
+        &self,
+        owner: &str,
+        repo: &str,
+        pull_number: u64,
+        review_output: &PullRequestReviewOutput,
+        cancel_token: Option<Arc<AtomicBool>>,
+        opts: &PublishOptions<'_>,
+    ) -> Result<PublishReport> {
+        let mut report = PublishReport::default();
+        if let Some(cancel) = cancel_token {
+            if cancel.load(Ordering::Relaxed) {
+                warn!("review publication cancelled: a newer commit arrived");
+                report.note = Some("cancelled: a newer commit arrived".to_string());
+                return Ok(report);
+            }
+        }
+
+        let reviews_url = format!(
+            "{}/repos/{owner}/{repo}/pulls/{pull_number}/reviews",
+            self.api_base
+        );
+        let live = self.token.is_some() && !opts.dry_run;
+
+        // Earlier Altanix reviews and inline comments on this pull request.
+        let mut existing_bot_reviews: Vec<(u64, String)> = Vec::new();
+        let mut existing_inline: Vec<(String, usize, String)> = Vec::new();
+        if live {
+            if let Ok(resp) = self
+                .client
+                .get(&reviews_url)
+                .headers(self.headers())
+                .send()
+                .await
+            {
+                if let Ok(reviews) = resp.json::<Vec<serde_json::Value>>().await {
+                    for rev in reviews {
+                        let id = rev["id"].as_u64().unwrap_or(0);
+                        let login = rev["user"]["login"]
+                            .as_str()
+                            .unwrap_or("")
+                            .to_ascii_lowercase();
+                        let body = rev["body"].as_str().unwrap_or("").to_string();
+                        if id > 0
+                            && (body.contains(REVIEW_MARKER)
+                                || body.contains("Altanix Code Review")
+                                || login.contains("altanix"))
+                        {
+                            existing_bot_reviews.push((id, body));
+                        }
+                    }
+                }
+            }
+            let comments_url = format!(
+                "{}/repos/{owner}/{repo}/pulls/{pull_number}/comments?per_page=100",
+                self.api_base
+            );
+            if let Ok(resp) = self
+                .client
+                .get(&comments_url)
+                .headers(self.headers())
+                .send()
+                .await
+            {
+                if let Ok(comments) = resp.json::<Vec<serde_json::Value>>().await {
+                    for c in comments {
+                        let login = c["user"]["login"]
+                            .as_str()
+                            .unwrap_or("")
+                            .to_ascii_lowercase();
+                        let body = c["body"].as_str().unwrap_or("");
+                        if body.contains(INLINE_MARKER) || login.contains("altanix") {
+                            let path = c["path"].as_str().unwrap_or("").to_string();
+                            let line = c["line"]
+                                .as_u64()
+                                .or_else(|| c["original_line"].as_u64())
+                                .unwrap_or(0) as usize;
+                            existing_inline.push((path, line, signature(body)));
+                        }
+                    }
+                }
+            }
+        }
+
+        // Inline comments.
+        let mut comments: Vec<GitHubBatchComment> = Vec::new();
+        let mut max_severity: Option<Severity> = None;
+        for comment in &review_output.inline_comments {
+            if comment.confidence_score < opts.min_confidence || comment.end_line == 0 {
+                continue;
+            }
+            if max_severity
+                .as_ref()
+                .is_none_or(|s| comment.severity.rank() > s.rank())
+            {
+                max_severity = Some(comment.severity.clone());
+            }
+            let sig = signature(&comment.comment_body);
+            let already_posted = existing_inline.iter().any(|(p, l, s)| {
+                p == &comment.file_path
+                    && (*l == comment.end_line && !s.is_empty() && s == &sig || s == &sig)
+            });
+            if already_posted {
+                report.skipped_duplicates += 1;
+                continue;
+            }
+            let mut body = format!("{INLINE_MARKER}\n{}", comment.comment_body.trim());
+            if let Some(suggestion) = &comment.suggested_code_replacement {
+                let trimmed = suggestion.trim();
+                if !trimmed.is_empty() && trimmed != "null" {
+                    body.push_str("\n\n```suggestion\n");
+                    body.push_str(trimmed);
+                    body.push_str("\n```");
+                }
+            }
+            body.push_str(&format!(
+                "\n\n<sub>{} · {} · confidence {:.0}% · source: {}</sub>",
+                comment.severity.as_str(),
+                comment.category.as_str(),
+                comment.confidence_score * 100.0,
+                comment.source.as_str()
+            ));
+            let start_line = if comment.start_line != comment.end_line && comment.start_line > 0 {
+                Some(comment.start_line)
+            } else {
+                None
+            };
+            comments.push(GitHubBatchComment {
+                path: comment.file_path.clone(),
+                line: comment.end_line,
+                start_line,
+                side: "RIGHT".to_string(),
+                body,
+            });
+        }
+        report.inline_comments = comments.len();
+
+        let revision = if comments.is_empty() && !existing_bot_reviews.is_empty() {
+            existing_bot_reviews.len()
+        } else {
+            existing_bot_reviews.len() + 1
+        };
+        let body = render_review_markdown(
+            review_output,
+            &SummaryOptions {
+                language: opts.language,
+                revision,
+                bot_mention: opts.bot_mention,
+                footer: true,
+                include_tests: opts.include_tests,
+            },
+        );
+
+        let event = match (&opts.request_changes_on, &max_severity) {
+            (Some(threshold), Some(max)) if max.at_least(threshold) => "REQUEST_CHANGES",
+            _ => "COMMENT",
+        };
+        report.event = event.to_string();
+
+        let payload = GitHubReviewRequest {
+            body,
+            event: event.to_string(),
+            comments,
+        };
+        info!(
+            pull_number,
+            inline = payload.comments.len(),
+            event,
+            "publishing review"
+        );
+
+        if !live {
+            info!("dry run: review payload prepared but not sent");
+            report.note = Some(if self.token.is_none() {
+                "no GitHub token: review not published".to_string()
+            } else {
+                "dry run: review not published".to_string()
+            });
+            return Ok(report);
+        }
+
+        // Collapse or update earlier revisions.
+        if !existing_bot_reviews.is_empty() {
+            let archive_label = match crate::language::normalize(opts.language) {
+                "pl" => "📜 Poprzednia rewizja recenzji Altanix (zastąpiona przez nowszy commit)",
+                "de" => "📜 Frühere Altanix-Review-Revision (durch neueren Commit ersetzt)",
+                _ => "📜 Previous Altanix review revision (superseded by a newer commit)",
+            };
+            let (keep_last, to_collapse): (Option<u64>, Vec<&(u64, String)>) =
+                if payload.comments.is_empty() {
+                    let last = existing_bot_reviews.last().map(|(id, _)| *id);
+                    (
+                        last,
+                        existing_bot_reviews
+                            .iter()
+                            .take(existing_bot_reviews.len().saturating_sub(1))
+                            .collect(),
+                    )
+                } else {
+                    (None, existing_bot_reviews.iter().collect())
+                };
+            for (old_id, old_body) in to_collapse {
+                if old_body.contains("<details>") && old_body.contains("📜") {
+                    continue;
+                }
+                let collapsed = format!(
+                    "<details>\n<summary><b>{archive_label}</b></summary>\n\n{old_body}\n</details>"
+                );
+                let _ = self
+                    .client
+                    .put(format!("{reviews_url}/{old_id}"))
+                    .headers(self.headers())
+                    .json(&serde_json::json!({ "body": collapsed }))
+                    .send()
+                    .await;
+            }
+            if let Some(last_id) = keep_last {
+                if let Ok(put_resp) = self
+                    .client
+                    .put(format!("{reviews_url}/{last_id}"))
+                    .headers(self.headers())
+                    .json(&serde_json::json!({ "body": payload.body }))
+                    .send()
+                    .await
+                {
+                    if put_resp.status().is_success() {
+                        info!(
+                            review_id = last_id,
+                            "updated the existing review summary in place"
+                        );
+                        report.posted = true;
+                        report.updated_in_place = true;
+                        return Ok(report);
+                    }
+                }
+            }
+        }
+
+        let resp = self
+            .client
+            .post(&reviews_url)
+            .headers(self.headers())
+            .json(&payload)
+            .send()
+            .await
+            .context("posting the review failed")?;
+        let status = resp.status();
+        if status.is_success() {
+            report.posted = true;
+            report.review_url = resp
+                .json::<serde_json::Value>()
+                .await
+                .ok()
+                .and_then(|j| j["html_url"].as_str().map(str::to_string));
+            info!(pull_number, "review published in one request");
+            return Ok(report);
+        }
+
+        let err_text: String = resp
+            .text()
+            .await
+            .unwrap_or_default()
+            .chars()
+            .take(400)
+            .collect();
+        if status.as_u16() == 403 || status.as_u16() == 401 {
+            let note = format!(
+                "GitHub refused to publish the review (HTTP {status}). The token has no write access to pull requests; for pull_request events from forks use the job summary or a `pull_request_target` workflow. Details: {err_text}"
+            );
+            warn!("{note}");
+            report.note = Some(note);
+            return Ok(report);
+        }
+
+        warn!(%status, error = %err_text, inline = payload.comments.len(), "review rejected; retrying with findings folded into the summary");
+
+        // Fallback 1: same review without inline placement, findings listed in the body.
+        let mut folded_body = payload.body.clone();
+        if !payload.comments.is_empty() {
+            folded_body.push_str("\n\n### 📋 Findings (inline placement rejected by GitHub)\n\n| File | Line | Finding |\n| :--- | ---: | :--- |\n");
+            for c in &review_output.inline_comments {
+                if c.confidence_score < opts.min_confidence {
+                    continue;
+                }
+                folded_body.push_str(&format!(
+                    "| `{}` | {} | **{}** {} |\n",
+                    c.file_path,
+                    c.end_line,
+                    c.severity.as_str(),
+                    first_line(&c.comment_body).replace('|', "\\|")
+                ));
+            }
+        }
+        let fallback_payload = GitHubReviewRequest {
+            body: folded_body.clone(),
+            event: payload.event.clone(),
+            comments: Vec::new(),
+        };
+        if let Ok(f_resp) = self
+            .client
+            .post(&reviews_url)
+            .headers(self.headers())
+            .json(&fallback_payload)
+            .send()
+            .await
+        {
+            if f_resp.status().is_success() {
+                report.posted = true;
+                report.inline_comments = 0;
+                report.note = Some(format!(
+                    "inline placement rejected (HTTP {status}); findings were listed in the summary instead"
+                ));
+                return Ok(report);
+            }
+        }
+
+        // Fallback 2: plain conversation comment.
+        let issue_url = format!(
+            "{}/repos/{owner}/{repo}/issues/{pull_number}/comments",
+            self.api_base
+        );
+        if let Ok(c_resp) = self
+            .client
+            .post(&issue_url)
+            .headers(self.headers())
+            .json(&serde_json::json!({ "body": folded_body }))
+            .send()
+            .await
+        {
+            if c_resp.status().is_success() {
+                report.posted = true;
+                report.inline_comments = 0;
+                report.note = Some(format!(
+                    "review API rejected the payload (HTTP {status}); posted as a conversation comment instead"
+                ));
+                return Ok(report);
+            }
+        }
+
+        anyhow::bail!("GitHub API error while publishing the review: HTTP {status} - {err_text}")
+    }
+
+    /// Repository context for the review: metadata, README, engineering guidelines and
+    /// the file tree (used to detect i18n, shared components and architecture patterns).
+    pub async fn fetch_repo_context(
+        &self,
+        owner: &str,
+        repo: &str,
+    ) -> crate::repo_context::RepoContext {
+        let mut ctx = crate::repo_context::RepoContext {
+            owner: owner.to_string(),
+            repo: repo.to_string(),
+            ..Default::default()
+        };
+        if self.token.is_none() {
+            return ctx;
+        }
+
+        let repo_url = format!("{}/repos/{owner}/{repo}", self.api_base);
+        if let Ok(resp) = self
+            .client
+            .get(&repo_url)
+            .headers(self.headers())
+            .send()
+            .await
+        {
+            if resp.status().is_success() {
+                if let Ok(data) = resp.json::<serde_json::Value>().await {
+                    ctx.description = data["description"].as_str().map(str::to_string);
+                    ctx.primary_language = data["language"].as_str().map(str::to_string);
+                    if let Some(topics) = data["topics"].as_array() {
+                        ctx.topics = topics
+                            .iter()
+                            .filter_map(|t| t.as_str().map(str::to_string))
+                            .collect();
+                    }
+                }
+            }
+        }
+
+        let raw_accept =
+            reqwest::header::HeaderValue::from_static("application/vnd.github.raw+json");
+        let readme_url = format!("{}/repos/{owner}/{repo}/readme", self.api_base);
+        let mut readme_headers = self.headers();
+        readme_headers.insert(reqwest::header::ACCEPT, raw_accept.clone());
+        if let Ok(resp) = self
+            .client
+            .get(&readme_url)
+            .headers(readme_headers)
+            .send()
+            .await
+        {
+            if resp.status().is_success() {
+                if let Ok(text) = resp.text().await {
+                    ctx.readme_summary = Some(text.chars().take(2_500).collect());
+                }
+            }
+        }
+
+        for candidate in [
+            ".altanix.yml",
+            "CLAUDE.md",
+            "AGENTS.md",
+            ".cursorrules",
+            "CONTRIBUTING.md",
+        ] {
+            let guide_url = format!(
+                "{}/repos/{owner}/{repo}/contents/{candidate}",
+                self.api_base
+            );
+            let mut guide_headers = self.headers();
+            guide_headers.insert(reqwest::header::ACCEPT, raw_accept.clone());
+            if let Ok(resp) = self
+                .client
+                .get(&guide_url)
+                .headers(guide_headers)
+                .send()
+                .await
+            {
+                if resp.status().is_success() {
+                    if let Ok(text) = resp.text().await {
+                        let trimmed: String = text.chars().take(1_800).collect();
+                        ctx.custom_guidelines = Some(format!("[File: {candidate}]\n{trimmed}"));
+                        break;
+                    }
+                }
+            }
+        }
+
+        let tree_url = format!(
+            "{}/repos/{owner}/{repo}/git/trees/HEAD?recursive=1",
+            self.api_base
+        );
+        if let Ok(resp) = self
+            .client
+            .get(&tree_url)
+            .headers(self.headers())
+            .send()
+            .await
+        {
+            if resp.status().is_success() {
+                if let Ok(tree_json) = resp.json::<serde_json::Value>().await {
+                    if let Some(entries) = tree_json["tree"].as_array() {
+                        let paths: Vec<String> = entries
+                            .iter()
+                            .filter(|e| e["type"].as_str() == Some("blob"))
+                            .filter_map(|e| e["path"].as_str().map(str::to_string))
+                            .take(1_500)
+                            .collect();
+                        ctx.populate_conventions_from_paths(&paths);
+                    }
+                }
+            }
+        }
+        ctx
+    }
+}
+
+/// Stable short signature of a comment body used for duplicate detection.
+fn signature(body: &str) -> String {
+    body.replace(INLINE_MARKER, "")
+        .lines()
+        .map(str::trim)
+        .find(|l| !l.is_empty() && !l.starts_with("<sub>"))
+        .unwrap_or("")
+        .chars()
+        .take(60)
+        .collect()
+}
+
+fn first_line(body: &str) -> String {
+    body.lines()
+        .map(str::trim)
+        .find(|l| !l.is_empty())
+        .unwrap_or("")
+        .trim_start_matches('#')
+        .trim()
+        .to_string()
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::models::{CommentCategory, FindingSource, InlineComment, PrSummary};
+
+    fn review(severity: Severity) -> PullRequestReviewOutput {
+        PullRequestReviewOutput {
+            pr_summary: PrSummary {
+                walkthrough: "w".into(),
+                key_changes: vec![],
+                modifications: vec![],
+                changes_table: vec![],
+                risk_score: 5,
+                mermaid_blast_radius: None,
+                hot_path_alerts: vec![],
+                learned_rules_applied: 0,
+                notices: vec![],
+                skipped_files: vec![],
+                unanchored_findings: vec![],
+                engines: vec![],
+            },
+            security_audit_passed: true,
+            inline_comments: vec![InlineComment {
+                file_path: "src/a.rs".into(),
+                start_line: 3,
+                end_line: 3,
+                category: CommentCategory::Bug,
+                severity,
+                confidence_score: 0.9,
+                cwe_id: None,
+                cve_or_ghsa_id: None,
+                reasoning_chain: "r".into(),
+                comment_body: "### Title\nbody".into(),
+                suggested_code_replacement: Some("fixed();".into()),
+                source: FindingSource::Llm,
+            }],
+            docstrings_to_add: vec![],
+            generated_tests: vec![],
+        }
+    }
+
+    #[tokio::test]
+    async fn dry_run_without_token_prepares_payload_and_event() {
+        let client = GitHubClient::with_api_base(None, "http://127.0.0.1:9");
+        let opts = PublishOptions {
+            language: "en",
+            min_confidence: 0.8,
+            request_changes_on: Some(Severity::High),
+            bot_mention: None,
+            include_tests: false,
+            dry_run: true,
+        };
+        let report = client
+            .publish_review("o", "r", 1, &review(Severity::Critical), None, &opts)
+            .await
+            .unwrap();
+        assert!(!report.posted);
+        assert_eq!(report.inline_comments, 1);
+        assert_eq!(report.event, "REQUEST_CHANGES");
+
+        let report = client
+            .publish_review("o", "r", 1, &review(Severity::Medium), None, &opts)
+            .await
+            .unwrap();
+        assert_eq!(report.event, "COMMENT");
+        let mut no_rc = opts.clone();
+        no_rc.request_changes_on = None;
+        let report = client
+            .publish_review("o", "r", 1, &review(Severity::Critical), None, &no_rc)
+            .await
+            .unwrap();
+        assert_eq!(report.event, "COMMENT");
+    }
+
+    #[test]
+    fn signature_ignores_marker_and_footer() {
+        assert_eq!(
+            signature("<!-- altanix-inline -->\n### Title\nbody\n<sub>x</sub>"),
+            "### Title"
+        );
+        assert_eq!(signature("<sub>only footer</sub>"), "");
+    }
+}

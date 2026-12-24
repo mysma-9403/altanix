@@ -1,0 +1,47 @@
+name: Bug report
+description: Something is wrong (crash, wrong finding, missing finding, publishing problem)
+labels: [bug]
+body:
+  - type: textarea
+    id: what
+    attributes:
+      label: What happened?
+      description: Include the command you ran and the relevant part of the output (`-v` adds detail). Redact secrets.
+    validations:
+      required: true
+  - type: textarea
+    id: expected
+    attributes:
+      label: What did you expect?
+    validations:
+      required: true
+  - type: textarea
+    id: diff
+    attributes:
+      label: Minimal diff or snippet that reproduces it
+      description: For analyzer issues, a few lines of a unified diff are ideal. Paste as a code block.
+      render: diff
+  - type: input
+    id: version
+    attributes:
+      label: Altanix version
+      description: Output of `altanix --version`
+    validations:
+      required: true
+  - type: dropdown
+    id: mode
+    attributes:
+      label: How were you running it?
+      options:
+        - CLI, no model (deterministic analyzers only)
+        - CLI with Gemini
+        - CLI with an OpenAI-compatible endpoint (Ollama, vLLM, ...)
+        - GitHub Action
+        - Self-hosted server
+        - MCP server
+    validations:
+      required: true
+  - type: input
+    id: os
+    attributes:
+      label: Operating system and architecture

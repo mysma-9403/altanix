@@ -1,0 +1,67 @@
+[package]
+name = "altanix"
+version = "0.1.0"
+edition = "2024"
+rust-version = "1.85"
+description = "Evidence-first code review for pull requests: deterministic analyzers (taint, deadlocks, CVE reachability, AI-slop guard) plus an LLM review that never fabricates findings. CLI, GitHub Action and MCP server."
+license = "MIT"
+repository = "https://github.com/mysma-9403/altanix"
+homepage = "https://github.com/mysma-9403/altanix"
+documentation = "https://github.com/mysma-9403/altanix#readme"
+readme = "README.md"
+keywords = ["code-review", "static-analysis", "security", "github-action", "llm"]
+categories = ["command-line-utilities", "development-tools"]
+exclude = [
+    "/.github/",
+    "/_private/",
+    "/.ai-review-output/",
+    "/data/",
+    "/docs/",
+    "/examples/",
+    "/packaging/",
+    "/reports/",
+    "/scratch/",
+    "/target/",
+    "*.pdf",
+]
+
+[[bin]]
+name = "altanix"
+path = "src/main.rs"
+
+[features]
+default = []
+# Self-hosted GitHub App webhook server, dashboard and review queue (axum).
+# Not needed for the CLI, the GitHub Action or the MCP server.
+server = ["dep:axum", "dep:hmac", "dep:tokio-util"]
+
+[dependencies]
+tokio = { version = "1.40", features = ["full"] }
+serde = { version = "1.0", features = ["derive"] }
+serde_json = "1.0"
+serde_yaml_ng = "0.10"
+reqwest = { version = "0.12", default-features = false, features = ["json", "rustls-tls", "charset", "http2"] }
+clap = { version = "4.5", features = ["derive", "env"] }
+anyhow = "1.0"
+tracing = "0.1"
+tracing-subscriber = { version = "0.3", features = ["env-filter"] }
+regex = "1.10"
+chrono = { version = "0.4", features = ["serde"] }
+globset = "0.4"
+sha2 = "0.10"
+hex = "0.4"
+jsonwebtoken = "9.3"
+uuid = { version = "1.10", features = ["v4", "serde"] }
+axum = { version = "0.7", optional = true }
+hmac = { version = "0.12", optional = true }
+tokio-util = { version = "0.7", optional = true }
+
+[dev-dependencies]
+assert_cmd = "2"
+predicates = "3"
+tempfile = "3"
+
+[profile.release]
+lto = "thin"
+codegen-units = 1
+strip = true

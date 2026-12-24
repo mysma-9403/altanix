@@ -1,0 +1,273 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://altanix.io/schemas/rules.schema.json",
+  "title": "Altanix Architectural Contracts & ADR Fact Rules Schema",
+  "description": "Declarative schema for hierarchical architectural contracts, typed IR graph relation rules, rollout enforcement modes (observe-only, warning, enforce), and time-bounded audited exceptions.",
+  "type": "object",
+  "required": [
+    "organization_rules",
+    "repository_rules",
+    "module_exceptions"
+  ],
+  "properties": {
+    "organization_rules": {
+      "type": "array",
+      "description": "Global baseline architectural rules inherited across all repositories in the organization.",
+      "items": {
+        "$ref": "#/$defs/ArchContractRule"
+      }
+    },
+    "repository_rules": {
+      "type": "array",
+      "description": "Repository-specific architectural rule extensions or overrides.",
+      "items": {
+        "$ref": "#/$defs/ArchContractRule"
+      }
+    },
+    "module_exceptions": {
+      "type": "array",
+      "description": "Time-bounded, audited waivers with mandatory expiration dates.",
+      "items": {
+        "$ref": "#/$defs/ArchContractException"
+      }
+    },
+    "fact_store": {
+      "$ref": "#/$defs/ArchFactStore"
+    }
+  },
+  "$defs": {
+    "EnforcementMode": {
+      "type": "string",
+      "enum": [
+        "ObserveOnly",
+        "Warning",
+        "Enforce",
+        "observe-only",
+        "warning",
+        "enforce"
+      ],
+      "default": "Enforce",
+      "description": "Rollout mode for architectural contracts. New rules start in ObserveOnly before graduating to Warning and Enforce."
+    },
+    "ArchContractRule": {
+      "type": "object",
+      "required": [
+        "id",
+        "version",
+        "owner",
+        "description",
+        "from_scope",
+        "severity",
+        "mode"
+      ],
+      "properties": {
+        "id": {
+          "type": "string",
+          "pattern": "^[a-zA-Z0-9]+(-[a-zA-Z0-9]+)+$",
+          "minLength": 3,
+          "description": "Stable kebab-case or hyphenated identifier for the architectural contract rule."
+        },
+        "version": {
+          "type": "integer",
+          "minimum": 1,
+          "default": 1,
+          "description": "Monotonically increasing schema version of this rule."
+        },
+        "owner": {
+          "type": "string",
+          "minLength": 1,
+          "description": "Team or architecture owner responsible for maintaining this contract."
+        },
+        "description": {
+          "type": "string",
+          "minLength": 5,
+          "description": "Human-readable explanation of the architectural invariant."
+        },
+        "from_scope": {
+          "type": "string",
+          "minLength": 1,
+          "description": "Glob pattern matching source files or modules subject to this contract (e.g. 'src/controllers/**')."
+        },
+        "forbidden_dependencies": {
+          "type": "array",
+          "items": {
+            "type": "string"
+          },
+          "default": [],
+          "description": "Forbidden module paths, imports, or symbols."
+        },
+        "required_annotations_or_calls": {
+          "type": "array",
+          "items": {
+            "type": "string"
+          },
+          "default": [],
+          "description": "Required annotations, guards, or function calls within matching scope."
+        },
+        "forbid_relations": {
+          "type": "array",
+          "items": {
+            "type": "string"
+          },
+          "default": [],
+          "description": "Forbidden typed IR/graph relations (e.g. 'CALLS -> database.query', 'WRITES -> raw_sql')."
+        },
+        "requires_capabilities": {
+          "type": "array",
+          "items": {
+            "type": "string"
+          },
+          "default": [],
+          "description": "Capabilities that must be present in the semantic graph node for the caller symbol (e.g. 'idempotency.check')."
+        },
+        "severity": {
+          "type": "string",
+          "enum": [
+            "CRITICAL",
+            "HIGH",
+            "MEDIUM",
+            "LOW"
+          ]
+        },
+        "mode": {
+          "$ref": "#/$defs/EnforcementMode"
+        }
+      },
+      "additionalProperties": false
+    },
+    "ArchContractException": {
+      "type": "object",
+      "required": [
+        "rule_id",
+        "scope_path",
+        "reason",
+        "approved_by",
+        "expires_at"
+      ],
+      "properties": {
+        "rule_id": {
+          "type": "string",
+          "minLength": 3,
+          "description": "ID of the rule being temporarily waived."
+        },
+        "scope_path": {
+          "type": "string",
+          "minLength": 1,
+          "description": "File or module glob path covered by this exception."
+        },
+        "reason": {
+          "type": "string",
+          "minLength": 3,
+          "description": "Audited justification for the temporary exception."
+        },
+        "approved_by": {
+          "type": "string",
+          "minLength": 1,
+          "description": "Architect or team approving the exception."
+        },
+        "expires_at": {
+          "type": "string",
+          "pattern": "^\\d{4}-\\d{2}-\\d{2}",
+          "description": "Mandatory expiration date in YYYY-MM-DD or ISO-8601 format."
+        }
+      },
+      "additionalProperties": false
+    },
+    "ArchitecturalFact": {
+      "type": "object",
+      "required": [
+        "id",
+        "repository",
+        "rule",
+        "scope",
+        "source_adr",
+        "approved_by",
+        "status"
+      ],
+      "properties": {
+        "id": {
+          "type": "string"
+        },
+        "repository": {
+          "type": "string"
+        },
+        "rule": {
+          "type": "string"
+        },
+        "scope": {
+          "type": "string"
+        },
+        "source_adr": {
+          "type": "string"
+        },
+        "approved_by": {
+          "type": "string"
+        },
+        "status": {
+          "type": "string",
+          "enum": [
+            "Active",
+            "Deprecated"
+          ]
+        }
+      },
+      "additionalProperties": false
+    },
+    "FindingDecisionHistory": {
+      "type": "object",
+      "required": [
+        "finding_id",
+        "rule_id",
+        "decision",
+        "reason",
+        "commit_sha",
+        "author"
+      ],
+      "properties": {
+        "finding_id": {
+          "type": "string"
+        },
+        "rule_id": {
+          "type": "string"
+        },
+        "decision": {
+          "type": "string",
+          "enum": [
+            "Accepted",
+            "Dismissed",
+            "ExceptionGranted",
+            "Fixed"
+          ]
+        },
+        "reason": {
+          "type": "string"
+        },
+        "commit_sha": {
+          "type": "string"
+        },
+        "author": {
+          "type": "string"
+        }
+      },
+      "additionalProperties": false
+    },
+    "ArchFactStore": {
+      "type": "object",
+      "properties": {
+        "facts": {
+          "type": "array",
+          "items": {
+            "$ref": "#/$defs/ArchitecturalFact"
+          }
+        },
+        "decision_history": {
+          "type": "array",
+          "items": {
+            "$ref": "#/$defs/FindingDecisionHistory"
+          }
+        }
+      },
+      "additionalProperties": false
+    }
+  }
+}

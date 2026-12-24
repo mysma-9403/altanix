@@ -145,7 +145,7 @@ jobs:
             artifacts/altanix_*.deb
             artifacts/SHA256SUMS
 
-      - name: Move the major version tag so `uses: owner/altanix@vX` follows this release
+      - name: "Move the major version tag (vX) so the action ref follows this release"
         if: startsWith(github.ref, 'refs/tags/')
         run: |
           major="${GITHUB_REF_NAME%%.*}"

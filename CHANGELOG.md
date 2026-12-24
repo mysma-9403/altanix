@@ -4,6 +4,26 @@ All notable changes to this project are documented here. The format follows
 [Keep a Changelog](https://keepachangelog.com/en/1.1.0/) and the project uses
 [Semantic Versioning](https://semver.org/).
 
+## [Unreleased]
+
+### Added
+- End-to-end tests of the LLM path against a scripted HTTP server: retries with
+  `Retry-After`, JSON repair, schema rejection, provider fallback, anchoring and
+  the no-fabrication guarantee; GitHub publishing tests for 422/403 fallbacks and
+  in-place updates.
+- Analyzer corpus cases for Java and C# (SQL and command injection, prepared statements).
+- `GEMINI_BASE_URL` to route Gemini requests through a gateway; configurable retry backoff.
+- Weekly `cargo audit` workflow and a minimum-supported-Rust check in CI.
+
+### Changed
+- Model answers are parsed leniently: quoted numbers, percentages, lower-case or
+  synonymous categories and severities; malformed individual findings are skipped
+  and counted instead of discarding the whole stage.
+- Taint analysis recognises typed declarations (`String id = …`), ignores
+  identifiers inside string literals while keeping interpolations, and knows
+  Java/C# request sources, SQL and process sinks.
+- The hot-path radar no longer duplicates the concurrency analyzer's lock-across-await finding.
+
 ## [0.3.0] - 2026-12-24
 
 The first open-source release that supersedes every earlier build. The version

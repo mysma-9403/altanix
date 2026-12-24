@@ -1,0 +1,1 @@
+{"must":[{"category":"SECURITY","file":"src/main/java/app/UserDao.java","line":5,"cwe":"CWE-89"}]}

@@ -77,7 +77,7 @@ static SOURCE_PATTERNS: LazyLock<Vec<(TaintSourceKind, Regex)>> = LazyLock::new(
     vec![
         (
             TaintSourceKind::HttpBodyOrParam,
-            Regex::new(r"(?i:(?:\breq|\brequest|\bctx)\.(?:body|query|param|params|headers?|text|json|form|get_param|get_query)\b)|\bc\.(?:Query|Param|PostForm|GetHeader|BindJSON|ShouldBind)\(|\bPath\(|\bQuery\(|\bJson\(|\bForm\(|\bFormData\(|request\.(?:GET|POST|args|form|values)\b|\$_(?:GET|POST|REQUEST|COOKIE)\b").unwrap(),
+            Regex::new(r"(?i:(?:\breq|\brequest|\bctx)\.(?:body|query|param|params|headers?|text|json|form|get_param|get_query)\b)|\bc\.(?:Query|Param|PostForm|GetHeader|BindJSON|ShouldBind)\(|\bPath\(|\bQuery\(|\bJson\(|\bForm\(|\bFormData\(|request\.(?:GET|POST|args|form|values)\b|\$_(?:GET|POST|REQUEST|COOKIE)\b|request\.get(?:Parameter|Header|QueryString|PathInfo)\(|Request\.(?:Query|Form|QueryString|Headers|Params)\[").unwrap(),
         ),
         (
             TaintSourceKind::NetworkSocket,
@@ -102,12 +102,12 @@ static SINK_PATTERNS: LazyLock<Vec<(TaintSinkKind, Regex, &'static str)>> = Lazy
     vec![
         (
             TaintSinkKind::SqlExecution,
-            Regex::new(r"(?i)(?:sqlx::query|sqlx::query_as|conn\.execute|db\.query|db\.execute|pool\.query|cursor\.execute|session\.execute|raw_query|\.raw\(|knex\.raw|sequelize\.query|\$wpdb->query|mysqli_query|pg_query)\s*\(").unwrap(),
+            Regex::new(r"(?i)(?:sqlx::query|sqlx::query_as|conn\.execute|db\.query|db\.execute|pool\.query|cursor\.execute|session\.execute|raw_query|\.raw\(|knex\.raw|sequelize\.query|\$wpdb->query|mysqli_query|pg_query|\.executeQuery|\.executeUpdate|statement\.execute|stmt\.execute|new SqlCommand|new NpgsqlCommand|new MySqlCommand|\.ExecuteReader|\.ExecuteNonQuery|\.ExecuteScalar|FromSqlRaw|ExecuteSqlRaw)\s*\(").unwrap(),
             "Use parameterised queries ($1, ?, named binds) or the ORM's query builder instead of interpolating values into SQL text",
         ),
         (
             TaintSinkKind::CommandExecution,
-            Regex::new(r"(?i)(?:Command::new|std::process::Command|child_process\.exec|execSync|subprocess\.(?:run|call|Popen|check_output)|os\.system|shell_exec|exec\.Command|\bsystem\(|\bpopen\()\s*").unwrap(),
+            Regex::new(r"(?i)(?:Command::new|std::process::Command|child_process\.exec|execSync|subprocess\.(?:run|call|Popen|check_output)|os\.system|shell_exec|exec\.Command|Runtime\.getRuntime\(\)\.exec|new ProcessBuilder|Process\.Start|new ProcessStartInfo|\bsystem\(|\bpopen\()\s*").unwrap(),
             "Validate the value against an allow-list, pass it as a separate argument (never through `sh -c`) and avoid building command strings",
         ),
         (
@@ -136,8 +136,70 @@ static SANITIZER_PATTERNS: LazyLock<Vec<Regex>> = LazyLock::new(|| {
 });
 
 static ASSIGNMENT_REGEX: LazyLock<Regex> = LazyLock::new(|| {
-    Regex::new(r"^\s*(?:let\s+(?:mut\s+)?|const\s+|var\s+|\$)?([a-zA-Z_][a-zA-Z0-9_]*)(?:\s*:\s*[^=]+)?\s*(?::?=)\s*(.+?);?\s*$").unwrap()
+    // Optional keywords (`let mut`, `const`, `final`, `private static`), an optional type
+    // (`String`, `List<String>`, `int[]`, `std::string`), the variable, an optional `: Type`
+    // annotation, then `=` or `:=`.
+    Regex::new(r"^\s*(?:(?:let|mut|const|var|val|final|static|private|public|protected|readonly)\s+)*\$?(?:[A-Za-z_][A-Za-z0-9_<>\[\]?.,:]*\s+)?([a-zA-Z_][a-zA-Z0-9_]*)\s*(?::\s*[^=]+?)?\s*(?::?=)\s*(.+?);?\s*$").unwrap()
 });
+
+/// Replaces the contents of string literals with spaces so identifiers inside
+/// SQL text (`"WHERE id = ?"`) are not mistaken for code, while keeping
+/// interpolations (`{id}`, `${id}`, `$id`) because those are code.
+fn code_only(line: &str) -> String {
+    let mut out = String::with_capacity(line.len());
+    let chars: Vec<char> = line.chars().collect();
+    let mut i = 0;
+    let mut quote: Option<char> = None;
+    while i < chars.len() {
+        let c = chars[i];
+        match quote {
+            None => {
+                if c == '"' || c == '\'' || c == '`' {
+                    quote = Some(c);
+                }
+                out.push(c);
+                i += 1;
+            }
+            Some(q) => {
+                if c == '\\' {
+                    out.push(' ');
+                    i += 2;
+                } else if c == q {
+                    quote = None;
+                    out.push(c);
+                    i += 1;
+                } else if c == '{' {
+                    let mut depth = 0;
+                    while i < chars.len() {
+                        let d = chars[i];
+                        out.push(d);
+                        if d == '{' {
+                            depth += 1;
+                        } else if d == '}' {
+                            depth -= 1;
+                            if depth == 0 {
+                                i += 1;
+                                break;
+                            }
+                        }
+                        i += 1;
+                    }
+                } else if c == '$' {
+                    out.push(c);
+                    i += 1;
+                    while i < chars.len() && (chars[i].is_alphanumeric() || chars[i] == '_') {
+                        out.push(chars[i]);
+                        i += 1;
+                    }
+                } else {
+                    out.push(' ');
+                    i += 1;
+                }
+            }
+        }
+    }
+    out
+}
 
 /// Whole-word identifier match (`id` must not match `valid`).
 fn contains_identifier(text: &str, ident: &str) -> bool {
@@ -180,6 +242,9 @@ fn is_string_composition(expr: &str) -> bool {
         || expr.contains("String.format(")
         || expr.contains("strconv.Itoa(")
         || expr.contains(".concat(")
+        || expr.contains("$\"")
+        || expr.contains("String.Format(")
+        || expr.contains(".append(")
 }
 
 /// True when the SQL statement on this line is parameterised (so an identifier on the line is a bind argument).
@@ -188,9 +253,18 @@ fn sql_is_parameterised(line: &str) -> bool {
         || line.contains("$1")
         || line.contains("?)")
         || line.contains(", ?")
+        || line.contains("= ?")
+        || line.contains("=?")
+        || line.contains("= @")
+        || line.contains("= :")
         || line.contains("%s\"")
         || line.contains(":param")
         || line.contains("@p")
+        || line.contains(".setString(")
+        || line.contains(".setInt(")
+        || line.contains(".setLong(")
+        || line.contains("Parameters.Add")
+        || line.contains(".AddWithValue(")
 }
 
 #[derive(Clone)]
@@ -199,6 +273,8 @@ struct Tainted {
     trace: Vec<String>,
     /// The value is a string composed from tainted parts (e.g. an SQL text or a shell command).
     composed: bool,
+    /// Line on which the variable became tainted; a sink on the same line reports the source, not this variable.
+    tainted_at: usize,
 }
 
 fn severity_for(kind: &TaintSourceKind) -> &'static str {
@@ -245,7 +321,11 @@ impl TaintAnalyzer {
                 }
 
                 // 1. Assignments: new sources, propagation and sanitization.
-                if let Some(caps) = ASSIGNMENT_REGEX.captures(content) {
+                // `a == b` and `a => b` are comparisons or arrows, not assignments.
+                if let Some(caps) = ASSIGNMENT_REGEX
+                    .captures(content)
+                    .filter(|caps| !caps[2].starts_with(['=', '>']))
+                {
                     let var_name = caps[1].to_string();
                     let expr = caps[2].to_string();
                     let mut handled = false;
@@ -258,6 +338,7 @@ impl TaintAnalyzer {
                                     kind: kind.clone(),
                                     trace: vec![format!("L{line_num}: `{var_name}` initialised from untrusted {}: `{}`", source_label(kind), expr.trim())],
                                     composed: is_string_composition(&expr),
+                                    tainted_at: line_num,
                                 },
                             );
                             sanitized.remove(&var_name);
@@ -267,10 +348,11 @@ impl TaintAnalyzer {
                     }
 
                     if !handled {
+                        let expr_code = code_only(&expr);
                         let sources: Vec<(String, Tainted)> = tainted
                             .iter()
                             .filter(|(name, _)| {
-                                contains_identifier(&expr, name) && !sanitized.contains(*name)
+                                contains_identifier(&expr_code, name) && !sanitized.contains(*name)
                             })
                             .map(|(n, t)| (n.clone(), t.clone()))
                             .collect();
@@ -287,6 +369,7 @@ impl TaintAnalyzer {
                                         kind: src.kind.clone(),
                                         trace,
                                         composed: src.composed || is_string_composition(&expr),
+                                        tainted_at: line_num,
                                     },
                                 );
                                 sanitized.remove(&var_name);
@@ -338,8 +421,12 @@ impl TaintAnalyzer {
                     }
 
                     // 2b. A tainted variable reaches the sink.
+                    let content_code = code_only(content);
                     for (var_name, info) in &tainted {
-                        if sanitized.contains(var_name) || !contains_identifier(content, var_name) {
+                        if sanitized.contains(var_name)
+                            || info.tainted_at == line_num
+                            || !contains_identifier(&content_code, var_name)
+                        {
                             continue;
                         }
                         let dangerous = match sink_kind {
@@ -451,6 +538,24 @@ mod tests {
             "+    let raw_input = req.query(\"file\");\n+    let safe_input = sanitize_path(raw_input);\n+    fs::read_to_string(&safe_input);\n",
         );
         assert!(TaintAnalyzer::analyze_diff(&files).is_empty());
+    }
+
+    #[test]
+    fn code_only_hides_literal_text_but_keeps_interpolations() {
+        assert_eq!(
+            code_only(r#"q("WHERE id = ?", id)"#),
+            r#"q("            ", id)"#
+        );
+        assert!(contains_identifier(
+            &code_only(r#"f"SELECT {user_id}""#),
+            "user_id"
+        ));
+        assert!(contains_identifier(&code_only("`SELECT ${id}`"), "id"));
+        assert!(contains_identifier(&code_only(r#""SELECT $id""#), "id"));
+        assert!(!contains_identifier(
+            &code_only(r#"prepare("SELECT * FROM users WHERE id = ?")"#),
+            "id"
+        ));
     }
 
     #[test]

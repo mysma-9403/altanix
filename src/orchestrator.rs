@@ -21,8 +21,7 @@ use crate::diff_parser::{DiffParser, FileDiff};
 use crate::language::{is_polish, resolve_language_directive};
 use crate::models::{
     CommentCategory, DocsResult, FileChangeSummary, FindingSource, InlineComment, PrSummary,
-    PullRequestReviewOutput, SecurityAuditResult, Severity, TestGeneratorResult, TriageResult,
-    UnanchoredFinding,
+    PullRequestReviewOutput, SecurityAuditResult, Severity, TriageResult, UnanchoredFinding,
 };
 use crate::review_filters::{
     self, DEFAULT_MAX_DIFF_CHARS, DEFAULT_MAX_SNAP_DISTANCE, DiffBudget, LineIndex,
@@ -39,6 +38,7 @@ use std::time::Duration;
 use tracing::{debug, info, warn};
 
 pub const DEFAULT_GEMINI_MODEL: &str = "gemini-flash-latest";
+pub const DEFAULT_GEMINI_BASE_URL: &str = "https://generativelanguage.googleapis.com";
 pub const GEMINI_FALLBACK_MODELS: &[&str] = &["gemini-flash-latest", "gemini-flash-lite-latest"];
 pub const DEFAULT_LOCAL_MODEL: &str = "qwen2.5-coder:14b";
 pub const DEFAULT_LLM_TIMEOUT: Duration = Duration::from_secs(90);
@@ -52,7 +52,12 @@ pub enum LlmProvider {
     /// Deterministic canned answers for tests and demos. Never used unless requested.
     Mock,
     /// Google Gemini via the Generative Language REST API.
-    Gemini { api_key: String, model: String },
+    Gemini {
+        api_key: String,
+        model: String,
+        /// API root, normally `https://generativelanguage.googleapis.com` (override: `GEMINI_BASE_URL`).
+        base_url: String,
+    },
     /// Any OpenAI-compatible chat completions endpoint (Ollama, vLLM, LM Studio, LiteLLM, OpenAI).
     OpenAiCompatible {
         base_url: String,
@@ -86,6 +91,8 @@ pub struct LlmSettings {
     pub providers: Vec<LlmProvider>,
     pub timeout: Duration,
     pub max_attempts: u32,
+    /// Base delay of the exponential backoff between attempts.
+    pub retry_backoff: Duration,
 }
 
 impl Default for LlmSettings {
@@ -94,6 +101,7 @@ impl Default for LlmSettings {
             providers: Vec::new(),
             timeout: DEFAULT_LLM_TIMEOUT,
             max_attempts: DEFAULT_LLM_ATTEMPTS,
+            retry_backoff: Duration::from_secs(1),
         }
     }
 }
@@ -146,6 +154,8 @@ impl LlmSettings {
             providers.push(LlmProvider::Gemini {
                 api_key: key,
                 model: env("GEMINI_MODEL").unwrap_or_else(|| DEFAULT_GEMINI_MODEL.to_string()),
+                base_url: env("GEMINI_BASE_URL")
+                    .unwrap_or_else(|| DEFAULT_GEMINI_BASE_URL.to_string()),
             });
         }
         let timeout = env("ALTANIX_LLM_TIMEOUT_SECS")
@@ -156,6 +166,7 @@ impl LlmSettings {
             providers,
             timeout,
             max_attempts: DEFAULT_LLM_ATTEMPTS,
+            retry_backoff: Duration::from_secs(1),
         }
     }
 }
@@ -250,6 +261,7 @@ enum Target<'a> {
     Gemini {
         model: &'a str,
         key: &'a str,
+        base_url: &'a str,
     },
     OpenAi {
         endpoint: &'a str,
@@ -260,13 +272,14 @@ enum Target<'a> {
 
 /// Delay before the next attempt: honours `Retry-After` (capped), otherwise
 /// exponential backoff with a little jitter.
-pub fn backoff_delay(attempt: u32, retry_after: Option<Duration>) -> Duration {
+pub fn backoff_delay(attempt: u32, retry_after: Option<Duration>, base: Duration) -> Duration {
     if let Some(ra) = retry_after {
         return ra.min(MAX_RETRY_AFTER);
     }
-    let base_ms = 1_000u64.saturating_mul(1u64 << attempt.saturating_sub(1).min(3));
-    let jitter_ms = (uuid::Uuid::new_v4().as_u128() % 300) as u64;
-    Duration::from_millis(base_ms.min(8_000) + jitter_ms)
+    let base_ms = (base.as_millis() as u64).max(1);
+    let scaled = base_ms.saturating_mul(1u64 << attempt.saturating_sub(1).min(3));
+    let jitter_ms = (uuid::Uuid::new_v4().as_u128() % (base_ms / 3 + 1) as u128) as u64;
+    Duration::from_millis(scaled.min(base_ms * 8) + jitter_ms)
 }
 
 pub fn is_retryable_status(status: u16) -> bool {
@@ -783,10 +796,34 @@ impl ReviewOrchestrator {
         #[derive(serde::Deserialize)]
         struct ReviewWrapper {
             #[serde(default)]
-            comments: Vec<InlineComment>,
+            comments: crate::models::LenientVec<InlineComment>,
+        }
+        #[derive(serde::Deserialize)]
+        struct SecurityWrapper {
+            #[serde(default = "default_true")]
+            security_audit_passed: bool,
+            #[serde(default)]
+            vulnerabilities: crate::models::LenientVec<crate::models::SecurityVulnerability>,
+        }
+        #[derive(serde::Deserialize, Default)]
+        struct DocsWrapper {
+            #[serde(default)]
+            architecture_diagram_mermaid: Option<String>,
+            #[serde(default)]
+            docstrings: crate::models::LenientVec<crate::models::DocstringItem>,
+            #[serde(default)]
+            readme_updates_markdown: Option<String>,
+        }
+        #[derive(serde::Deserialize, Default)]
+        struct TestsWrapper {
+            #[serde(default)]
+            tests: crate::models::LenientVec<crate::models::GeneratedTest>,
+        }
+        fn default_true() -> bool {
+            true
         }
         let security_input = format!("{live_vuln_xml}\n\n--- GIT DIFF ---\n{enriched_diff}");
-        let (review_run, security_run): (StageRun<ReviewWrapper>, StageRun<SecurityAuditResult>) =
+        let (review_run, security_run): (StageRun<ReviewWrapper>, StageRun<SecurityWrapper>) =
             if llm_available {
                 tokio::join!(
                     async {
@@ -832,7 +869,7 @@ impl ReviewOrchestrator {
             },
             budgeted.text
         );
-        let (docs_run, tests_run): (StageRun<DocsResult>, StageRun<TestGeneratorResult>) =
+        let (docs_run, tests_run): (StageRun<DocsWrapper>, StageRun<TestsWrapper>) =
             if llm_available {
                 tokio::join!(
                     async {
@@ -896,10 +933,44 @@ impl ReviewOrchestrator {
 
         let llm_review_attempted = review_run.value.is_some();
         let llm_security_attempted = security_run.value.is_some();
-        let review_comments = review_run.value.map(|w| w.comments).unwrap_or_default();
-        let security_result = security_run.value;
-        let docs_result = docs_run.value.unwrap_or_default();
-        let generated_tests = tests_run.value.map(|t| t.tests).unwrap_or_default();
+        let mut malformed_items = 0usize;
+        let review_comments = review_run
+            .value
+            .map(|w| {
+                malformed_items += w.comments.skipped;
+                w.comments.items
+            })
+            .unwrap_or_default();
+        let security_result = security_run.value.map(|w| {
+            malformed_items += w.vulnerabilities.skipped;
+            SecurityAuditResult {
+                security_audit_passed: w.security_audit_passed,
+                vulnerabilities: w.vulnerabilities.items,
+            }
+        });
+        let docs_result = docs_run
+            .value
+            .map(|w| {
+                malformed_items += w.docstrings.skipped;
+                DocsResult {
+                    architecture_diagram_mermaid: w.architecture_diagram_mermaid,
+                    docstrings: w.docstrings.items,
+                    readme_updates_markdown: w.readme_updates_markdown,
+                }
+            })
+            .unwrap_or_default();
+        let generated_tests = tests_run
+            .value
+            .map(|t| {
+                malformed_items += t.tests.skipped;
+                t.tests.items
+            })
+            .unwrap_or_default();
+        if malformed_items > 0 {
+            notices.push(format!(
+                "{malformed_items} item(s) in the model's answers had an unexpected shape (unknown category, missing line, invalid number) and were skipped."
+            ));
+        }
         let triage_result = triage_run.value;
 
         // 8. Assemble, filter and validate findings.
@@ -1540,7 +1611,11 @@ impl ReviewOrchestrator {
                         "mock".to_string(),
                     ));
                 }
-                LlmProvider::Gemini { api_key, model } => {
+                LlmProvider::Gemini {
+                    api_key,
+                    model,
+                    base_url,
+                } => {
                     let key = ctx.api_key_override.unwrap_or(api_key);
                     let mut candidates: Vec<&str> = Vec::new();
                     if let Some(m) = ctx.model_override {
@@ -1554,7 +1629,11 @@ impl ReviewOrchestrator {
                     candidates.retain(|m| seen.insert(m.to_string()));
                     for cand in candidates {
                         let label = format!("Gemini {cand}");
-                        let target = Target::Gemini { model: cand, key };
+                        let target = Target::Gemini {
+                            model: cand,
+                            key,
+                            base_url,
+                        };
                         match self.attempt(&label, &target, &combined_prompt).await {
                             Ok(json) => return Ok((json, cand.to_string())),
                             Err(e) => errors.push(e),
@@ -1605,7 +1684,11 @@ impl ReviewOrchestrator {
 
     async fn request(&self, target: &Target<'_>, prompt: &str) -> RequestOutcome {
         match target {
-            Target::Gemini { model, key } => self.gemini_request(model, key, prompt).await,
+            Target::Gemini {
+                model,
+                key,
+                base_url,
+            } => self.gemini_request(base_url, model, key, prompt).await,
             Target::OpenAi {
                 endpoint,
                 model,
@@ -1658,7 +1741,7 @@ impl ReviewOrchestrator {
                 } => {
                     last_error = message;
                     if attempt < attempts {
-                        let delay = backoff_delay(attempt, retry_after);
+                        let delay = backoff_delay(attempt, retry_after, self.llm.retry_backoff);
                         warn!(provider = label, attempt, delay_ms = delay.as_millis() as u64, error = %last_error, "retrying LLM request");
                         tokio::time::sleep(delay).await;
                     }
@@ -1670,9 +1753,16 @@ impl ReviewOrchestrator {
         ))
     }
 
-    async fn gemini_request(&self, model: &str, key: &str, prompt: &str) -> RequestOutcome {
+    async fn gemini_request(
+        &self,
+        base_url: &str,
+        model: &str,
+        key: &str,
+        prompt: &str,
+    ) -> RequestOutcome {
         let url = format!(
-            "https://generativelanguage.googleapis.com/v1beta/models/{model}:generateContent"
+            "{}/v1beta/models/{model}:generateContent",
+            base_url.trim_end_matches('/')
         );
         let payload = serde_json::json!({
             "contents": [{ "role": "user", "parts": [{ "text": prompt }] }],
@@ -2375,10 +2465,10 @@ diff --git a/lib/features/trips/screens/checkout_screen.dart b/lib/features/trip
         assert!(validate_json_object("not json").is_err());
         assert!(is_retryable_status(429) && is_retryable_status(503) && !is_retryable_status(401));
         assert_eq!(
-            backoff_delay(1, Some(Duration::from_secs(120))),
+            backoff_delay(1, Some(Duration::from_secs(120)), Duration::from_secs(1)),
             MAX_RETRY_AFTER
         );
-        let d = backoff_delay(2, None);
+        let d = backoff_delay(2, None, Duration::from_secs(1));
         assert!(d >= Duration::from_millis(2_000) && d < Duration::from_millis(2_400));
     }
 

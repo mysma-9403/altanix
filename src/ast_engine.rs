@@ -216,7 +216,6 @@ impl AstEngine {
 
         let mut syscall_lines: Vec<usize> = Vec::new();
         let mut heap_allocs: Vec<(usize, String)> = Vec::new();
-        let mut async_lock_lines: Vec<usize> = Vec::new();
         let mut stream_reads: Vec<(usize, String)> = Vec::new();
         let mut unbounded_channel_lines: Vec<usize> = Vec::new();
         let mut migration_risks: Vec<(usize, String)> = Vec::new();
@@ -232,7 +231,6 @@ impl AstEngine {
         for hunk in &file_diff.hunks {
             let mut in_loop = false;
             let mut loop_brace_depth: i32 = 0;
-            let mut has_mutex_lock = false;
 
             for line in &hunk.lines {
                 if line.origin != '+' {
@@ -327,16 +325,7 @@ impl AstEngine {
                     }
                 }
 
-                // 3. Wykrywanie blokady Mutex trzymanej przez punkt zawieszenia .await
-                if trimmed.contains(".lock()") || trimmed.contains(".write()") {
-                    has_mutex_lock = true;
-                }
-                if has_mutex_lock
-                    && trimmed.contains(".await")
-                    && !async_lock_lines.contains(&line_num)
-                {
-                    async_lock_lines.push(line_num);
-                }
+                // Locks held across `.await` are reported by the concurrency analyzer (deadlock_detector).
 
                 // 4. Wykrywanie nieograniczonego odczytu ze strumienia standardowego wejścia
                 if (trimmed.contains("read_to_end(") || trimmed.contains("read_to_string("))
@@ -415,28 +404,6 @@ impl AstEngine {
             if !alerts.contains(&alert) {
                 alerts.push(alert);
             }
-        }
-
-        // Format async lock contention
-        if !async_lock_lines.is_empty() {
-            let l_str = format_lines(&async_lock_lines);
-            let alert = if is_pl {
-                format!(
-                    "🔒 [ASYNC LOCK CONTENTION] `{}` ({}): Wykryto punkt zawieszenia `.await` w zasięgu aktywnej blokady (`lock()`/`write()`). Grozi to zakleszczeniem (deadlock) lub zagłodzeniem wątków roboczych Tokio — zwolnij strażnika blokady przed `.await`.",
-                    file_diff.new_path, l_str
-                )
-            } else if is_de {
-                format!(
-                    "🔒 [ASYNC LOCK CONTENTION] `{}` ({}): `.await`-Aufruf innerhalb einer aktiven Mutex-Sperre (`lock()`/`write()`) erkannt. Dies riskiert Deadlocks oder Tokio-Worker-Thread-Starvation — Sperre vor `.await` freigeben.",
-                    file_diff.new_path, l_str
-                )
-            } else {
-                format!(
-                    "🔒 [ASYNC LOCK CONTENTION] `{}` ({}): `.await` suspension point held across active lock guard (`lock()`/`write()`). This risks deadlocks or starving Tokio worker threads — drop the lock guard before awaiting.",
-                    file_diff.new_path, l_str
-                )
-            };
-            alerts.push(alert);
         }
 
         // Format bounded zero-copy stream

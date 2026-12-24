@@ -1,0 +1,13 @@
+diff --git a/src/main/java/app/UserDao.java b/src/main/java/app/UserDao.java
+new file mode 100644
+--- /dev/null
++++ b/src/main/java/app/UserDao.java
+@@ -0,0 +1,8 @@
++public class UserDao {
++    public ResultSet find(HttpServletRequest request, Statement statement) throws SQLException {
++        String id = request.getParameter("id");
++        String sql = "SELECT * FROM users WHERE id = " + id;
++        return statement.executeQuery(sql);
++    }
++}
++

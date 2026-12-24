@@ -34,7 +34,7 @@ pub struct GitLabCommit {
     pub id: String,
 }
 
-/// Stałoczasowe porównanie tokenu `X-Gitlab-Token`
+/// Constant-time comparison of the `X-Gitlab-Token` header
 pub fn verify_gitlab_token(expected: &str, provided: Option<&str>) -> bool {
     let Some(token) = provided else {
         return false;
@@ -64,7 +64,7 @@ pub fn derive_gitlab_base_url(project_web_url: Option<&str>) -> String {
     "https://gitlab.com".to_string()
 }
 
-/// Konwertuje odpowiedź GitLab `/merge_requests/:iid/changes` do standardowego unified diffu
+/// Converts the GitLab `/merge_requests/:iid/changes` response into a standard unified diff
 pub fn gitlab_changes_to_unified_diff(changes: &[serde_json::Value]) -> String {
     let mut out = String::new();
     for ch in changes {

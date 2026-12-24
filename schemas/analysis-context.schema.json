@@ -1,0 +1,66 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://raw.githubusercontent.com/mysma-9403/altanix/main/schemas/analysis-context.schema.json",
+  "title": "Altanix Analysis Context & Cache Invalidation Fingerprint Schema",
+  "description": "Deterministic fingerprint of the repository, base/head commits, lockfile/manifest hashes, analyzer versions, language adapter versions, and architectural contract ruleset version.",
+  "type": "object",
+  "required": [
+    "repository_id",
+    "base_sha",
+    "head_sha",
+    "manifest_hashes",
+    "analyzer_versions",
+    "adapter_versions",
+    "rule_set_version",
+    "configuration_hash",
+    "fingerprint_hash"
+  ],
+  "additionalProperties": false,
+  "properties": {
+    "repository_id": {
+      "type": "string",
+      "minLength": 1,
+      "description": "Canonical repository identifier (e.g. 'org/repo')."
+    },
+    "base_sha": {
+      "type": "string",
+      "minLength": 4,
+      "description": "Git commit SHA of the comparison base."
+    },
+    "head_sha": {
+      "type": "string",
+      "minLength": 4,
+      "description": "Git commit SHA of the analyzed PR head."
+    },
+    "manifest_hashes": {
+      "type": "object",
+      "description": "Map of manifest and lockfile paths (Cargo.lock, package-lock.json, go.sum, tsconfig.json) to their SHA-256 digests.",
+      "additionalProperties": { "type": "string" }
+    },
+    "analyzer_versions": {
+      "type": "object",
+      "description": "Map of deterministic analyzer names to their semantic versions.",
+      "additionalProperties": { "type": "string" }
+    },
+    "adapter_versions": {
+      "type": "object",
+      "description": "Map of language adapter identifiers to their semantic versions.",
+      "additionalProperties": { "type": "string" }
+    },
+    "rule_set_version": {
+      "type": "string",
+      "minLength": 1,
+      "description": "Version or digest of the active architectural contract ruleset."
+    },
+    "configuration_hash": {
+      "type": "string",
+      "minLength": 4,
+      "description": "Digest of compiler/toolchain and analysis runner configuration."
+    },
+    "fingerprint_hash": {
+      "type": "string",
+      "minLength": 8,
+      "description": "Combined deterministic SHA-256 fingerprint across all analysis context inputs."
+    }
+  }
+}

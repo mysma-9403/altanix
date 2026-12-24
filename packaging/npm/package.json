@@ -1,0 +1,29 @@
+{
+  "name": "altanix",
+  "version": "0.1.0",
+  "description": "Evidence-first code review for pull requests (deterministic analyzers + optional LLM). Thin wrapper that downloads the native binary from GitHub Releases.",
+  "homepage": "https://github.com/mysma-9403/altanix",
+  "repository": {
+    "type": "git",
+    "url": "https://github.com/mysma-9403/altanix.git"
+  },
+  "bugs": "https://github.com/mysma-9403/altanix/issues",
+  "license": "MIT",
+  "bin": {
+    "altanix": "./bin/altanix.js"
+  },
+  "files": [
+    "bin/"
+  ],
+  "keywords": [
+    "code-review",
+    "static-analysis",
+    "security",
+    "sarif",
+    "github-action",
+    "llm"
+  ],
+  "engines": {
+    "node": ">=18.0.0"
+  }
+}

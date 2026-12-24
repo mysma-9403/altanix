@@ -1,0 +1,107 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://raw.githubusercontent.com/mysma-9403/altanix/main/schemas/evidence.schema.json",
+  "title": "Altanix EvidenceProof & EvidenceItem Schema",
+  "description": "Schema for cryptographically hashed, step-by-step verification evidence and reproduction artifacts.",
+  "type": "object",
+  "required": [
+    "invariant_violated",
+    "trace_steps",
+    "proof_hash"
+  ],
+  "properties": {
+    "invariant_violated": {
+      "type": "string",
+      "minLength": 1,
+      "description": "Identifier of the formal invariant violated (e.g., NO_MUTEX_ACROSS_AWAIT, TAINT_UNSANITIZED_SINK)."
+    },
+    "trace_steps": {
+      "type": "array",
+      "items": {
+        "$ref": "#/$defs/EvidenceItem"
+      },
+      "description": "Ordered sequence of source-to-sink or lock-to-await trace steps."
+    },
+    "reproduction_test_code": {
+      "type": ["string", "null"],
+      "description": "Optional differential or unit test code that deterministically reproduces the issue."
+    },
+    "counterexample_input": {
+      "type": ["string", "null"],
+      "description": "Optional concrete payload or input vector triggering the invariant violation."
+    },
+    "proof_hash": {
+      "type": "string",
+      "pattern": "^[a-fA-F0-9]{64}$",
+      "description": "SHA-256 hex digest computed over the ordered trace steps."
+    }
+  },
+  "$defs": {
+    "EvidenceItem": {
+      "type": "object",
+      "required": [
+        "step_index",
+        "step_kind",
+        "evidence_type",
+        "provenance",
+        "file",
+        "line",
+        "code_snippet",
+        "explanation"
+      ],
+      "properties": {
+        "step_index": {
+          "type": "integer",
+          "minimum": 1
+        },
+        "step_kind": {
+          "type": "string",
+          "minLength": 1,
+          "description": "Semantic role of the step (Source, Transform, Call, LockAcquire, SuspensionPoint, Sink)."
+        },
+        "evidence_type": {
+          "type": "string",
+          "enum": [
+            "SourceLocation",
+            "CallPath",
+            "DataFlow",
+            "TypeFact",
+            "DependencyFact",
+            "TestResult",
+            "RuntimeTrace",
+            "source_location",
+            "call_path",
+            "data_flow",
+            "type_fact",
+            "dependency_fact",
+            "test_result",
+            "runtime_trace"
+          ]
+        },
+        "provenance": {
+          "type": "string",
+          "minLength": 1,
+          "description": "Adapter or verifier that produced this evidence item (e.g., rust_compiler_mir_adapter, tree_sitter_ast, language_server_protocol)."
+        },
+        "file": {
+          "type": "string",
+          "minLength": 1
+        },
+        "line": {
+          "type": "integer",
+          "minimum": 1
+        },
+        "code_snippet": {
+          "type": "string",
+          "minLength": 1
+        },
+        "explanation": {
+          "type": "string",
+          "minLength": 1
+        }
+      },
+      "additionalProperties": false
+    }
+  },
+  "additionalProperties": false
+}

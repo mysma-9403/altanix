@@ -1,0 +1,93 @@
+name: CI
+
+on:
+  push:
+    branches: [main, master]
+  pull_request:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: ci-${{ github.ref }}
+  cancel-in-progress: true
+
+env:
+  CARGO_TERM_COLOR: always
+  RUST_BACKTRACE: 1
+
+jobs:
+  test:
+    name: Test (${{ matrix.os }})
+    runs-on: ${{ matrix.os }}
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [ubuntu-latest, macos-latest, windows-latest]
+    steps:
+      - uses: actions/checkout@v4
+      - uses: dtolnay/rust-toolchain@stable
+      - uses: Swatinem/rust-cache@v2
+      - name: Build
+        run: cargo build --locked --all-targets
+      - name: Test (CLI)
+        run: cargo test --locked
+      - name: Test (server feature)
+        if: runner.os == 'Linux'
+        run: cargo test --locked --features server
+
+  lint:
+    name: Lint
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: dtolnay/rust-toolchain@stable
+        with:
+          components: rustfmt, clippy
+      - uses: Swatinem/rust-cache@v2
+      - name: rustfmt
+        run: cargo fmt --all -- --check
+      - name: clippy (CLI)
+        run: cargo clippy --locked --all-targets -- -D warnings
+      - name: clippy (server feature)
+        run: cargo clippy --locked --all-targets --features server -- -D warnings
+      - name: Shell scripts
+        run: |
+          bash -n action/install.sh
+          bash -n install.sh
+          bash -n scripts/update-packaging.sh
+
+  smoke:
+    name: Smoke test the CLI and the action
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+      - uses: dtolnay/rust-toolchain@stable
+      - uses: Swatinem/rust-cache@v2
+      - name: Build release binary
+        run: cargo build --release --locked
+      - name: Static-only review of the demo diff
+        run: |
+          ./target/release/altanix --version
+          ./target/release/altanix scan \
+            --diff-file examples/demo-repo/PR_WALKTHROUGH.diff \
+            --llm-provider none \
+            --output out/review.json --html-output out/review.html --sarif-output out/review.sarif \
+            --fail-on none --no-publish
+          test -s out/review.json && test -s out/review.html && test -s out/review.sarif
+          jq -e '.inline_comments | length > 0' out/review.json
+      - name: Mock-model review exercises the whole pipeline
+        run: |
+          ./target/release/altanix scan --diff-file examples/demo-repo/PR_WALKTHROUGH.diff --mock --json --no-publish -q \
+            | jq -e '.pr_summary.engines | index("mock")'
+      - name: Action smoke test (local build)
+        uses: ./
+        with:
+          version: local
+          llm_provider: none
+          publish: 'false'
+          fail_on: none
+          extra_args: --diff-file examples/demo-repo/PR_WALKTHROUGH.diff

@@ -1,0 +1,65 @@
+# Changelog
+
+All notable changes to this project are documented here. The format follows
+[Keep a Changelog](https://keepachangelog.com/en/1.1.0/) and the project uses
+[Semantic Versioning](https://semver.org/).
+
+## [Unreleased]
+
+First open-source release (MIT). Compared with the internal SaaS prototype:
+
+### Review reliability
+- Every finding is anchored to a line that exists in the diff; nearby lines are
+  snapped and the rest are demoted to file-level notes instead of being dropped
+  or rejected by the GitHub API.
+- LLM calls have timeouts, retries with backoff (honouring `Retry-After`), a
+  JSON-repair round, schema validation and ordered provider fallbacks. A failed
+  stage leaves a notice in the review; canned answers exist only behind `--mock`.
+- Without any model Altanix runs the deterministic analyzers and says so,
+  instead of refusing to run.
+- Generated, vendored, binary, minified and lock files never reach the model;
+  a character budget trims large diffs by priority and lists omitted files.
+- Deterministic findings (taint, concurrency, AI-code guard) flow through the
+  same filters, anchoring and outputs as model findings and carry a `source` tag.
+- Taint analysis matches identifiers as whole words, recognises parameterised
+  SQL and `Command::arg`, reports inline source-to-sink expressions and grades
+  HTTP sources higher than local ones.
+- Concurrency detection tracks guard scopes, distinguishes `std::sync` from
+  `tokio::sync` guards, ignores temporary guards and understands Go `Lock()`/`Unlock()`.
+- Architectural contract violations are mapped back to real file lines.
+- Code suggestions are validated and project rules from `.altanix.yml` suppress
+  matching comments.
+
+### CLI, configuration and outputs
+- New `scan` options: `--fail-on <severity>`, `--request-changes-on`,
+  `--sarif-output`, `--json`, `--ignore`, `--rule`, `--max-diff-chars`,
+  `--max-comments`, `--no-docs`, `--no-tests`, `--diff-source`, `--publish`.
+- `.altanix.yml` configuration with CLI > environment > file > default precedence.
+- `altanix init [--workflow]` writes a starter configuration and workflow.
+- Automatic base branch detection (`GITHUB_BASE_REF`, `origin/HEAD`, common names).
+- SARIF 2.1.0 export for GitHub code scanning.
+- Self-contained, HTML-escaped HTML report without external assets.
+- GitHub Actions integration: annotations, job summary and step outputs.
+- Prompts are embedded in the binary (overridable with `--prompts-dir`); caches
+  live in the platform cache directory instead of the repository.
+- `--version`, `-v/-q` log levels, exit codes 0/1/2, English output.
+
+### GitHub integration
+- Reviews are recognised by a hidden marker (works with any posting account),
+  refreshed in place and collapsed when superseded.
+- Inline placement rejected by GitHub falls back to a findings table; a token
+  without write access (fork pull requests) no longer fails the run.
+- "Request changes" is opt-in; the footer no longer advertises a paid plan.
+
+### Distribution
+- Composite GitHub Action that downloads a checksum-verified release binary
+  (with `cargo install` fallback) and uploads SARIF optionally.
+- Release workflow for Linux (musl, x86_64 and arm64), macOS (Intel and Apple
+  Silicon), Windows, `.deb`, `SHA256SUMS`, GHCR image and crates.io.
+- `install.sh` / `install.ps1`, Dockerfile, packaging templates.
+- Crate renamed to `altanix`; the self-hosted server moved behind the `server`
+  feature; rustls instead of OpenSSL.
+
+### Removed
+- Hard-coded Stripe and GitHub App credentials, pricing and marketing copy,
+  business documents and outreach logs.

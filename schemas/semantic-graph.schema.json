@@ -1,0 +1,156 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://raw.githubusercontent.com/mysma-9403/altanix/main/schemas/semantic-graph.schema.json",
+  "title": "Altanix Semantic Code Graph Snapshot Schema",
+  "description": "Typed intermediate representation (IR) snapshot of the Altanix Semantic Code Graph with adapter provenance, completeness tracking, and unresolved reference disclosure.",
+  "type": "object",
+  "required": [
+    "schema_version",
+    "fingerprint",
+    "completeness",
+    "nodes",
+    "edges",
+    "unresolved_references"
+  ],
+  "additionalProperties": false,
+  "properties": {
+    "schema_version": {
+      "type": "string",
+      "pattern": "^[0-9]+\\.[0-9]+\\.[0-9]+$",
+      "description": "Semantic version of the graph snapshot schema."
+    },
+    "fingerprint": {
+      "$ref": "analysis-context.schema.json"
+    },
+    "completeness": {
+      "type": "string",
+      "enum": ["Resolved", "Partial", "Unavailable"],
+      "description": "Explicit completeness status of the semantic code graph."
+    },
+    "nodes": {
+      "type": "array",
+      "items": {
+        "$ref": "#/$defs/GraphNode"
+      }
+    },
+    "edges": {
+      "type": "array",
+      "items": {
+        "$ref": "#/$defs/GraphEdge"
+      }
+    },
+    "unresolved_references": {
+      "type": "array",
+      "items": {
+        "$ref": "#/$defs/UnresolvedReference"
+      }
+    }
+  },
+  "$defs": {
+    "AdapterProvenance": {
+      "type": "string",
+      "enum": [
+        "NativeCompilerApi",
+        "LanguageServer",
+        "TreeSitterAst",
+        "HeuristicParser",
+        "CustomAnalyzer"
+      ]
+    },
+    "GraphNodeKind": {
+      "type": "string",
+      "enum": [
+        "Repository",
+        "Module",
+        "File",
+        "StructOrClass",
+        "Function",
+        "Variable",
+        "ApiEndpoint",
+        "DatabaseTable",
+        "Queue",
+        "ExternalService",
+        "Dependency",
+        "Test",
+        "Configuration",
+        "Permission"
+      ]
+    },
+    "GraphEdgeKind": {
+      "type": "string",
+      "enum": [
+        "Calls",
+        "Reads",
+        "Writes",
+        "DependsOn",
+        "TaintFlowsTo",
+        "Implements",
+        "Migrates",
+        "TestedBy"
+      ]
+    },
+    "GraphNode": {
+      "type": "object",
+      "required": [
+        "id",
+        "kind",
+        "name",
+        "file_path",
+        "line",
+        "content_hash",
+        "signature_hash",
+        "provenance",
+        "metadata"
+      ],
+      "additionalProperties": false,
+      "properties": {
+        "id": { "type": "string", "minLength": 1 },
+        "kind": { "$ref": "#/$defs/GraphNodeKind" },
+        "name": { "type": "string", "minLength": 1 },
+        "file_path": { "type": "string", "minLength": 1 },
+        "line": { "type": "integer", "minimum": 1 },
+        "content_hash": { "type": "string", "minLength": 8 },
+        "signature_hash": {
+          "type": "string",
+          "minLength": 8,
+          "description": "Line-shift invariant signature hash of the symbol."
+        },
+        "provenance": { "$ref": "#/$defs/AdapterProvenance" },
+        "metadata": {
+          "type": "object",
+          "additionalProperties": { "type": "string" }
+        }
+      }
+    },
+    "GraphEdge": {
+      "type": "object",
+      "required": [
+        "from_id",
+        "to_id",
+        "kind",
+        "context",
+        "provenance",
+        "signature_hash"
+      ],
+      "additionalProperties": false,
+      "properties": {
+        "from_id": { "type": "string", "minLength": 1 },
+        "to_id": { "type": "string", "minLength": 1 },
+        "kind": { "$ref": "#/$defs/GraphEdgeKind" },
+        "context": { "type": "string" },
+        "provenance": { "$ref": "#/$defs/AdapterProvenance" },
+        "signature_hash": { "type": "string", "minLength": 8 }
+      }
+    },
+    "UnresolvedReference": {
+      "type": "object",
+      "required": ["from_symbol", "target_name", "reason"],
+      "additionalProperties": false,
+      "properties": {
+        "from_symbol": { "type": "string", "minLength": 1 },
+        "target_name": { "type": "string", "minLength": 1 },
+        "reason": { "type": "string", "minLength": 1 }
+      }
+    }
+  }
+}

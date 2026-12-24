@@ -1,0 +1,1003 @@
+//! The `scan` command: resolve the diff, merge configuration, run the
+//! pipeline, write reports, publish to GitHub and decide the exit code.
+//! `review-pr` and the GitHub Action are thin wrappers around this module.
+
+use crate::config::{self, FileConfig};
+use crate::github::{GitHubClient, PublishOptions, PublishReport};
+use crate::models::{PrSummary, PullRequestReviewOutput, Severity};
+use crate::orchestrator::{
+    DEFAULT_GEMINI_MODEL, DEFAULT_LOCAL_MODEL, LlmProvider, LlmSettings, PipelineOptions,
+    ReviewOrchestrator, StageToggles,
+};
+use crate::review_filters::DEFAULT_MAX_DIFF_CHARS;
+use anyhow::{Context, Result, anyhow, bail};
+use std::path::{Path, PathBuf};
+use std::time::Duration;
+use tokio::process::Command;
+use tracing::{info, warn};
+
+/// Where the diff comes from.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum DiffSource {
+    /// GitHub API when `--repo`/`--pr`/token are available, otherwise git.
+    Auto,
+    /// `git diff <base>...HEAD` with automatic base detection.
+    Git,
+    /// The pull request diff from the GitHub API (what reviewers see).
+    GitHub,
+    /// Uncommitted changes (`git diff HEAD`).
+    WorkingTree,
+    /// Staged changes (`git diff --staged`).
+    Staged,
+    /// A unified diff file.
+    File(PathBuf),
+    /// A unified diff already in memory (GitLab merge requests, tests).
+    Inline(String),
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum OutputFormat {
+    Text,
+    Json,
+}
+
+/// Everything the scan needs; `None` means "not given on the command line".
+#[derive(Debug, Clone)]
+pub struct ScanRequest {
+    pub cwd: PathBuf,
+    pub source: DiffSource,
+    pub base: Option<String>,
+    pub repo: Option<String>,
+    pub pr: Option<u64>,
+    pub github_token: Option<String>,
+    pub publish: bool,
+    pub language: Option<String>,
+    pub min_confidence: Option<f64>,
+    pub fail_on: Option<String>,
+    pub request_changes_on: Option<String>,
+    pub output_json: PathBuf,
+    pub output_html: Option<PathBuf>,
+    pub output_sarif: Option<PathBuf>,
+    pub open: bool,
+    pub mock: bool,
+    pub llm_provider: Option<String>,
+    pub gemini_api_key: Option<String>,
+    pub model: Option<String>,
+    pub llm_base_url: Option<String>,
+    pub llm_api_key: Option<String>,
+    pub prompts_dir: Option<PathBuf>,
+    pub ignore: Vec<String>,
+    pub rules: Vec<String>,
+    pub max_diff_chars: Option<usize>,
+    pub max_comments: Option<usize>,
+    pub no_docs: bool,
+    pub no_tests: bool,
+    pub quiet: bool,
+    pub format: OutputFormat,
+    pub title: Option<String>,
+}
+
+impl ScanRequest {
+    pub fn new(cwd: PathBuf) -> Self {
+        Self {
+            cwd,
+            source: DiffSource::Auto,
+            base: None,
+            repo: None,
+            pr: None,
+            github_token: None,
+            publish: false,
+            language: None,
+            min_confidence: None,
+            fail_on: None,
+            request_changes_on: None,
+            output_json: PathBuf::from(".ai-review-output/review_result.json"),
+            output_html: None,
+            output_sarif: None,
+            open: false,
+            mock: false,
+            llm_provider: None,
+            gemini_api_key: None,
+            model: None,
+            llm_base_url: None,
+            llm_api_key: None,
+            prompts_dir: None,
+            ignore: Vec::new(),
+            rules: Vec::new(),
+            max_diff_chars: None,
+            max_comments: None,
+            no_docs: false,
+            no_tests: false,
+            quiet: false,
+            format: OutputFormat::Text,
+            title: None,
+        }
+    }
+}
+
+/// Result of a scan.
+#[derive(Debug)]
+#[allow(dead_code)]
+pub struct ScanOutcome {
+    pub review: PullRequestReviewOutput,
+    pub fail_threshold: Option<Severity>,
+    pub failing_findings: usize,
+    pub published: Option<PublishReport>,
+    pub json_path: PathBuf,
+    pub html_path: Option<PathBuf>,
+    pub sarif_path: Option<PathBuf>,
+    pub diff_description: String,
+    pub config_path: Option<PathBuf>,
+}
+
+impl ScanOutcome {
+    /// 0 = clean or below threshold, 1 = findings at or above `fail_on`.
+    pub fn exit_code(&self) -> i32 {
+        if self.failing_findings > 0 { 1 } else { 0 }
+    }
+}
+
+/// Effective settings after merging CLI, environment, config file and defaults.
+#[derive(Debug, Clone)]
+pub struct Resolved {
+    pub language: String,
+    pub min_confidence: f64,
+    pub fail_on: Option<Severity>,
+    pub request_changes_on: Option<Severity>,
+    pub ignore: Vec<String>,
+    pub rules: Vec<String>,
+    pub guidelines: Option<String>,
+    pub stages: StageToggles,
+    pub max_diff_chars: usize,
+    pub max_comments: Option<usize>,
+    pub llm: LlmSettings,
+}
+
+fn env_non_empty(name: &str) -> Option<String> {
+    std::env::var(name)
+        .ok()
+        .map(|s| s.trim().to_string())
+        .filter(|s| !s.is_empty())
+}
+
+fn parse_threshold(value: Option<&str>) -> Result<Option<Severity>> {
+    match value.map(str::trim) {
+        None | Some("") => Ok(None),
+        Some(v)
+            if v.eq_ignore_ascii_case("none")
+                || v.eq_ignore_ascii_case("never")
+                || v.eq_ignore_ascii_case("false") =>
+        {
+            Ok(None)
+        }
+        Some(v) => Severity::parse_loose(v).map(Some).ok_or_else(|| {
+            anyhow!("'{v}' is not a severity (use none, low, medium, high or critical)")
+        }),
+    }
+}
+
+/// Merges request, environment and configuration file into effective settings.
+pub fn resolve(req: &ScanRequest, file: &FileConfig) -> Result<Resolved> {
+    let language = req
+        .language
+        .clone()
+        .or_else(|| env_non_empty("ALTANIX_LANGUAGE"))
+        .or_else(|| file.language.clone())
+        .unwrap_or_else(|| "en".to_string());
+    let min_confidence = req
+        .min_confidence
+        .or_else(|| env_non_empty("ALTANIX_MIN_CONFIDENCE").and_then(|v| v.parse().ok()))
+        .or(file.min_confidence)
+        .unwrap_or(0.80)
+        .clamp(0.0, 1.0);
+    let fail_on = parse_threshold(
+        req.fail_on
+            .as_deref()
+            .or(env_non_empty("ALTANIX_FAIL_ON").as_deref())
+            .or(file.fail_on.as_deref()),
+    )?;
+    let request_changes_on = parse_threshold(
+        req.request_changes_on
+            .as_deref()
+            .or(env_non_empty("ALTANIX_REQUEST_CHANGES_ON").as_deref())
+            .or(file.request_changes_on.as_deref()),
+    )?;
+
+    let mut ignore = file.ignore.clone();
+    ignore.extend(req.ignore.iter().cloned());
+    let mut rules = file.rules.clone();
+    rules.extend(req.rules.iter().cloned());
+
+    let stages = StageToggles {
+        triage: file.stages.triage,
+        review: file.stages.review,
+        security: file.stages.security,
+        docs: file.stages.docs && !req.no_docs,
+        tests: file.stages.tests && !req.no_tests,
+    };
+
+    let provider = req
+        .llm_provider
+        .clone()
+        .or_else(|| env_non_empty("ALTANIX_LLM_PROVIDER"))
+        .or_else(|| file.llm.provider.clone())
+        .unwrap_or_else(|| "auto".to_string())
+        .to_ascii_lowercase();
+
+    let mut providers = Vec::new();
+    if req.mock {
+        providers.push(LlmProvider::Mock);
+    } else if provider != "none" {
+        let base_url = req
+            .llm_base_url
+            .clone()
+            .or_else(|| env_non_empty("LLM_BASE_URL"))
+            .or_else(|| file.llm.base_url.clone());
+        let wants_openai = matches!(
+            provider.as_str(),
+            "auto" | "openai" | "openai-compatible" | "ollama" | "local"
+        );
+        if wants_openai {
+            if let Some(base_url) = base_url {
+                let model = req
+                    .model
+                    .clone()
+                    .or_else(|| env_non_empty("LLM_MODEL"))
+                    .or_else(|| file.llm.model.clone())
+                    .unwrap_or_else(|| DEFAULT_LOCAL_MODEL.to_string());
+                let api_key = req
+                    .llm_api_key
+                    .clone()
+                    .or_else(|| env_non_empty("LLM_API_KEY"))
+                    .or_else(|| file.llm.api_key_env.as_deref().and_then(env_non_empty));
+                providers.push(LlmProvider::OpenAiCompatible {
+                    base_url,
+                    model,
+                    api_key,
+                });
+            } else if provider != "auto" {
+                bail!(
+                    "llm.provider is '{provider}' but no base URL was given (use --llm-base-url, LLM_BASE_URL or llm.base_url in .altanix.yml)"
+                );
+            }
+        }
+        let wants_gemini = matches!(provider.as_str(), "auto" | "gemini" | "google");
+        if wants_gemini {
+            let key = req
+                .gemini_api_key
+                .clone()
+                .or_else(|| env_non_empty("GEMINI_API_KEY"))
+                .or_else(|| file.llm.api_key_env.as_deref().and_then(env_non_empty));
+            if let Some(api_key) = key {
+                let model = req
+                    .model
+                    .clone()
+                    .filter(|_| req.llm_base_url.is_none())
+                    .or_else(|| env_non_empty("GEMINI_MODEL"))
+                    .or_else(|| {
+                        file.llm
+                            .model
+                            .clone()
+                            .filter(|_| file.llm.base_url.is_none())
+                    })
+                    .unwrap_or_else(|| DEFAULT_GEMINI_MODEL.to_string());
+                providers.push(LlmProvider::Gemini { api_key, model });
+            } else if provider != "auto" {
+                bail!("llm.provider is '{provider}' but GEMINI_API_KEY is not set");
+            }
+        }
+        if !matches!(
+            provider.as_str(),
+            "auto"
+                | "none"
+                | "openai"
+                | "openai-compatible"
+                | "ollama"
+                | "local"
+                | "gemini"
+                | "google"
+        ) {
+            bail!(
+                "unknown llm.provider '{provider}' (use auto, gemini, openai-compatible or none)"
+            );
+        }
+    }
+    let timeout = env_non_empty("ALTANIX_LLM_TIMEOUT_SECS")
+        .and_then(|v| v.parse::<u64>().ok())
+        .or(file.llm.timeout_secs)
+        .map(Duration::from_secs)
+        .unwrap_or(crate::orchestrator::DEFAULT_LLM_TIMEOUT);
+
+    Ok(Resolved {
+        language,
+        min_confidence,
+        fail_on,
+        request_changes_on,
+        ignore,
+        rules,
+        guidelines: file.guidelines.clone(),
+        stages,
+        max_diff_chars: req
+            .max_diff_chars
+            .or_else(|| env_non_empty("ALTANIX_MAX_DIFF_CHARS").and_then(|v| v.parse().ok()))
+            .or(file.max_diff_chars)
+            .unwrap_or(DEFAULT_MAX_DIFF_CHARS),
+        max_comments: req.max_comments.or(file.max_comments),
+        llm: LlmSettings {
+            providers,
+            timeout,
+            max_attempts: crate::orchestrator::DEFAULT_LLM_ATTEMPTS,
+        },
+    })
+}
+
+async fn git(cwd: &Path, args: &[&str]) -> Result<Option<String>> {
+    let output = Command::new("git")
+        .args(args)
+        .current_dir(cwd)
+        .output()
+        .await;
+    match output {
+        Ok(out) if out.status.success() => {
+            Ok(Some(String::from_utf8_lossy(&out.stdout).to_string()))
+        }
+        Ok(_) => Ok(None),
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => {
+            bail!("git is not installed or not on PATH")
+        }
+        Err(e) => Err(e.into()),
+    }
+}
+
+async fn git_ref_exists(cwd: &Path, reference: &str) -> bool {
+    matches!(
+        git(
+            cwd,
+            &[
+                "rev-parse",
+                "--verify",
+                "--quiet",
+                &format!("{reference}^{{commit}}")
+            ]
+        )
+        .await,
+        Ok(Some(_))
+    )
+}
+
+/// Picks the base reference: explicit value, `GITHUB_BASE_REF`, the remote's default branch, then common names.
+pub async fn resolve_base_ref(cwd: &Path, explicit: Option<&str>) -> Option<String> {
+    if let Some(base) = explicit.map(str::trim).filter(|b| !b.is_empty()) {
+        if git_ref_exists(cwd, base).await {
+            return Some(base.to_string());
+        }
+        let remote = format!("origin/{base}");
+        if git_ref_exists(cwd, &remote).await {
+            return Some(remote);
+        }
+        warn!(
+            base,
+            "base reference not found locally; falling back to automatic detection"
+        );
+    }
+    if let Some(base_ref) = env_non_empty("GITHUB_BASE_REF") {
+        let remote = format!("origin/{base_ref}");
+        if git_ref_exists(cwd, &remote).await {
+            return Some(remote);
+        }
+    }
+    if let Ok(Some(head)) = git(
+        cwd,
+        &[
+            "symbolic-ref",
+            "--quiet",
+            "--short",
+            "refs/remotes/origin/HEAD",
+        ],
+    )
+    .await
+    {
+        let head = head.trim().to_string();
+        if !head.is_empty() && git_ref_exists(cwd, &head).await {
+            return Some(head);
+        }
+    }
+    for candidate in [
+        "origin/main",
+        "origin/master",
+        "origin/develop",
+        "main",
+        "master",
+        "develop",
+    ] {
+        if git_ref_exists(cwd, candidate).await {
+            return Some(candidate.to_string());
+        }
+    }
+    None
+}
+
+/// Returns `(diff, description)`.
+async fn resolve_diff(req: &ScanRequest, gh: Option<&GitHubClient>) -> Result<(String, String)> {
+    let cwd = &req.cwd;
+    match &req.source {
+        DiffSource::File(path) => {
+            let text = tokio::fs::read_to_string(path)
+                .await
+                .with_context(|| format!("cannot read diff file {}", path.display()))?;
+            Ok((text, format!("diff file {}", path.display())))
+        }
+        DiffSource::Inline(text) => Ok((text.clone(), "provided diff".to_string())),
+        DiffSource::WorkingTree => {
+            let text = match git(cwd, &["diff", "-U10", "HEAD"]).await? {
+                Some(t) => t,
+                None => git(cwd, &["diff", "-U10"]).await?.unwrap_or_default(),
+            };
+            Ok((text, "uncommitted changes (git diff HEAD)".to_string()))
+        }
+        DiffSource::Staged => Ok((
+            git(cwd, &["diff", "-U10", "--staged"])
+                .await?
+                .unwrap_or_default(),
+            "staged changes (git diff --staged)".to_string(),
+        )),
+        DiffSource::GitHub => {
+            let (repo, pr) = match (&req.repo, req.pr) {
+                (Some(r), Some(p)) => (r, p),
+                _ => bail!("--diff-source github needs --repo owner/name and --pr <number>"),
+            };
+            let gh = gh.ok_or_else(|| {
+                anyhow!("a GitHub token is required to fetch the pull request diff")
+            })?;
+            let (owner, name) = split_repo(repo)?;
+            let diff = gh.fetch_pr_diff(owner, name, pr).await?;
+            Ok((diff, format!("GitHub pull request {repo}#{pr}")))
+        }
+        DiffSource::Auto | DiffSource::Git => {
+            if req.source == DiffSource::Auto {
+                if let (Some(repo), Some(pr), Some(gh)) = (&req.repo, req.pr, gh) {
+                    if gh.has_token() {
+                        let (owner, name) = split_repo(repo)?;
+                        match gh.fetch_pr_diff(owner, name, pr).await {
+                            Ok(diff) => {
+                                return Ok((diff, format!("GitHub pull request {repo}#{pr}")));
+                            }
+                            Err(e) => {
+                                warn!(error = %e, "could not fetch the pull request diff from GitHub; using git")
+                            }
+                        }
+                    }
+                }
+            }
+            let Some(base) = resolve_base_ref(cwd, req.base.as_deref()).await else {
+                // No base at all: last commit, then the working tree.
+                if let Some(text) = git(cwd, &["diff", "-U10", "HEAD~1...HEAD"]).await? {
+                    if !text.trim().is_empty() {
+                        return Ok((text, "last commit (git diff HEAD~1...HEAD)".to_string()));
+                    }
+                }
+                let text = git(cwd, &["diff", "-U10", "HEAD"])
+                    .await?
+                    .unwrap_or_default();
+                return Ok((
+                    text,
+                    "uncommitted changes (no base branch found)".to_string(),
+                ));
+            };
+            if let Some(text) = git(cwd, &["diff", "-U10", &format!("{base}...HEAD")]).await? {
+                if !text.trim().is_empty() {
+                    return Ok((text, format!("git diff {base}...HEAD (merge base)")));
+                }
+                // Nothing compared to base: fall back to the working tree so local runs stay useful.
+                let text = git(cwd, &["diff", "-U10", "HEAD"])
+                    .await?
+                    .unwrap_or_default();
+                if !text.trim().is_empty() {
+                    return Ok((
+                        text,
+                        format!("uncommitted changes (no commits compared to {base})"),
+                    ));
+                }
+                return Ok((String::new(), format!("git diff {base}...HEAD")));
+            }
+            warn!(
+                base,
+                "no merge base available (shallow clone?); comparing directly against the base tip"
+            );
+            let text = git(cwd, &["diff", "-U10", &base, "HEAD"])
+                .await?
+                .unwrap_or_default();
+            Ok((text, format!("git diff {base} HEAD (no merge base)")))
+        }
+    }
+}
+
+pub fn split_repo(slug: &str) -> Result<(&str, &str)> {
+    let mut parts = slug.trim().trim_end_matches(".git").splitn(2, '/');
+    match (parts.next(), parts.next()) {
+        (Some(owner), Some(name))
+            if !owner.is_empty() && !name.is_empty() && !name.contains('/') =>
+        {
+            Ok((owner, name))
+        }
+        _ => bail!("repository must be given as owner/name, got '{slug}'"),
+    }
+}
+
+fn empty_review(walkthrough: &str) -> PullRequestReviewOutput {
+    PullRequestReviewOutput {
+        pr_summary: PrSummary {
+            walkthrough: walkthrough.to_string(),
+            key_changes: vec![],
+            modifications: vec![],
+            changes_table: vec![],
+            risk_score: 1,
+            mermaid_blast_radius: None,
+            hot_path_alerts: vec![],
+            learned_rules_applied: 0,
+            notices: vec![],
+            skipped_files: vec![],
+            unanchored_findings: vec![],
+            engines: vec![],
+        },
+        security_audit_passed: true,
+        inline_comments: vec![],
+        docstrings_to_add: vec![],
+        generated_tests: vec![],
+    }
+}
+
+async fn write_text(path: &Path, content: &str) -> Result<()> {
+    if let Some(parent) = path.parent().filter(|p| !p.as_os_str().is_empty()) {
+        tokio::fs::create_dir_all(parent).await?;
+    }
+    tokio::fs::write(path, content)
+        .await
+        .with_context(|| format!("cannot write {}", path.display()))
+}
+
+fn open_in_browser(path: &Path) {
+    #[cfg(target_os = "macos")]
+    let _ = std::process::Command::new("open").arg(path).spawn();
+    #[cfg(target_os = "linux")]
+    let _ = std::process::Command::new("xdg-open").arg(path).spawn();
+    #[cfg(target_os = "windows")]
+    let _ = std::process::Command::new("cmd")
+        .args(["/C", "start", "", &path.to_string_lossy()])
+        .spawn();
+}
+
+/// Runs a complete scan.
+pub async fn run_scan(req: ScanRequest) -> Result<ScanOutcome> {
+    let loaded = config::load_from_dir(&req.cwd)?;
+    let config_path = loaded.as_ref().map(|l| l.path.clone());
+    let file_config = loaded.map(|l| l.config).unwrap_or_default();
+    if let Some(path) = &config_path {
+        info!(config = %path.display(), "loaded configuration");
+    }
+    let resolved = resolve(&req, &file_config)?;
+
+    let github_token = req
+        .github_token
+        .clone()
+        .or_else(|| env_non_empty("GITHUB_TOKEN"));
+    let gh = GitHubClient::new(github_token);
+
+    let (raw_diff, diff_description) = resolve_diff(&req, Some(&gh)).await?;
+    info!(source = %diff_description, bytes = raw_diff.len(), "diff resolved");
+
+    let title = req
+        .title
+        .clone()
+        .unwrap_or_else(|| match (&req.repo, req.pr) {
+            (Some(repo), Some(pr)) => format!("{repo}#{pr}"),
+            _ => diff_description.clone(),
+        });
+
+    let review = if raw_diff.trim().is_empty() {
+        info!("no changes to review");
+        empty_review(if crate::language::is_polish(&resolved.language) {
+            "Brak zmian do przeanalizowania."
+        } else {
+            "No changes to review."
+        })
+    } else {
+        // Repository context: local detection, plus the remote PR description when available.
+        let mut repo_ctx = crate::repo_context::RepoContext::detect_from_local_dir(&req.cwd).await;
+        if let Some(repo) = &req.repo {
+            if let Ok((owner, name)) = split_repo(repo) {
+                repo_ctx.owner = owner.to_string();
+                repo_ctx.repo = name.to_string();
+            }
+        }
+        if repo_ctx.i18n_files.is_empty()
+            && repo_ctx.reusable_components.is_empty()
+            && repo_ctx.detected_patterns.is_empty()
+        {
+            if let Ok(Some(listing)) = git(&req.cwd, &["ls-files", "-z"]).await {
+                let paths: Vec<String> = listing
+                    .split('\0')
+                    .filter(|p| !p.is_empty())
+                    .take(5_000)
+                    .map(str::to_string)
+                    .collect();
+                repo_ctx.populate_conventions_from_paths(&paths);
+            }
+        }
+        if let Some(guidelines) = &resolved.guidelines {
+            let block = format!("[File: .altanix.yml guidelines]\n{}", guidelines.trim());
+            repo_ctx.custom_guidelines = Some(match repo_ctx.custom_guidelines.take() {
+                Some(existing) => format!("{existing}\n\n{block}"),
+                None => block,
+            });
+        }
+        if let (Some(repo), Some(pr)) = (&req.repo, req.pr) {
+            if gh.has_token() {
+                if let Ok((owner, name)) = split_repo(repo) {
+                    if let Ok((pr_title, pr_body)) =
+                        gh.fetch_pr_title_and_body(owner, name, pr).await
+                    {
+                        repo_ctx.pr_title = pr_title;
+                        repo_ctx.pr_description = pr_body;
+                    }
+                }
+            }
+        }
+
+        let head_sha = git(&req.cwd, &["rev-parse", "HEAD"])
+            .await
+            .ok()
+            .flatten()
+            .map(|s| s.trim().to_string())
+            .unwrap_or_else(|| "HEAD".to_string());
+
+        let ignore_globs = crate::review_filters::compile_ignore_globs(&resolved.ignore)
+            .map_err(|e| anyhow!(e))?;
+        let mut orchestrator = ReviewOrchestrator::with_settings(
+            req.prompts_dir
+                .clone()
+                .or_else(|| env_non_empty("ALTANIX_PROMPTS_DIR").map(PathBuf::from)),
+            resolved.llm.clone(),
+        );
+        orchestrator.set_repo_memory(std::sync::Arc::new(
+            crate::repo_memory::RepoMemoryStore::new(Some(crate::paths::repo_memory_file())),
+        ));
+
+        let mut opts = PipelineOptions::new(&resolved.language, resolved.min_confidence);
+        opts.repo_context = Some(&repo_ctx);
+        opts.pull_number = req.pr.unwrap_or(0);
+        opts.head_sha = &head_sha;
+        opts.project_rules = &resolved.rules;
+        opts.ignore_globs = if resolved.ignore.is_empty() {
+            None
+        } else {
+            Some(&ignore_globs)
+        };
+        opts.stages = resolved.stages;
+        opts.max_diff_chars = resolved.max_diff_chars;
+        opts.max_comments = resolved.max_comments;
+
+        orchestrator.run(&raw_diff, &opts).await?
+    };
+
+    // Reports.
+    write_text(&req.output_json, &serde_json::to_string_pretty(&review)?).await?;
+    let html_path = match &req.output_html {
+        Some(path) => {
+            write_text(
+                path,
+                &crate::report::generate_html_report(&review, &title, &resolved.language),
+            )
+            .await?;
+            Some(path.clone())
+        }
+        None => None,
+    };
+    let sarif_path = match &req.output_sarif {
+        Some(path) => {
+            let sarif = crate::sarif::review_to_sarif(
+                &review,
+                env!("CARGO_PKG_VERSION"),
+                crate::summary::PROJECT_URL,
+            );
+            write_text(path, &serde_json::to_string_pretty(&sarif)?).await?;
+            Some(path.clone())
+        }
+        None => None,
+    };
+
+    // Publication.
+    let mut published = None;
+    if req.publish {
+        match (&req.repo, req.pr) {
+            (Some(repo), Some(pr)) => {
+                let (owner, name) = split_repo(repo)?;
+                if !gh.has_token() {
+                    warn!(
+                        "--publish requested but no GitHub token is available (GITHUB_TOKEN); skipping publication"
+                    );
+                } else {
+                    let publish_opts = PublishOptions {
+                        language: &resolved.language,
+                        min_confidence: resolved.min_confidence,
+                        request_changes_on: resolved.request_changes_on.clone(),
+                        bot_mention: None,
+                        include_tests: resolved.stages.tests,
+                        dry_run: false,
+                    };
+                    match gh
+                        .publish_review(owner, name, pr, &review, None, &publish_opts)
+                        .await
+                    {
+                        Ok(report) => {
+                            if let Some(note) = &report.note {
+                                warn!("{note}");
+                            }
+                            published = Some(report);
+                        }
+                        Err(e) => warn!(error = %e, "publishing the review failed"),
+                    }
+                }
+            }
+            _ => warn!("--publish requires --repo owner/name and --pr <number>"),
+        }
+    }
+
+    // CI integration.
+    if crate::ci_output::in_github_actions() {
+        crate::ci_output::emit_annotations(&review);
+        let markdown = crate::summary::render_review_markdown(
+            &review,
+            &crate::summary::SummaryOptions {
+                language: &resolved.language,
+                revision: 1,
+                bot_mention: None,
+                footer: true,
+                include_tests: false,
+            },
+        );
+        if let Err(e) = crate::ci_output::append_step_summary(&markdown) {
+            warn!(error = %e, "could not write the job summary");
+        }
+        let outputs = [
+            ("risk_score", review.pr_summary.risk_score.to_string()),
+            (
+                "critical_count",
+                review.count_at_least(&Severity::Critical).to_string(),
+            ),
+            (
+                "high_count",
+                (review.count_at_least(&Severity::High)
+                    - review.count_at_least(&Severity::Critical))
+                .to_string(),
+            ),
+            ("findings_count", review.inline_comments.len().to_string()),
+            (
+                "max_severity",
+                review
+                    .max_severity()
+                    .map(|s| s.as_str().to_ascii_lowercase())
+                    .unwrap_or_else(|| "none".to_string()),
+            ),
+            (
+                "security_audit_passed",
+                review.security_audit_passed.to_string(),
+            ),
+            ("report_json", req.output_json.to_string_lossy().to_string()),
+            (
+                "report_html",
+                html_path
+                    .as_ref()
+                    .map(|p| p.to_string_lossy().to_string())
+                    .unwrap_or_default(),
+            ),
+            (
+                "sarif_file",
+                sarif_path
+                    .as_ref()
+                    .map(|p| p.to_string_lossy().to_string())
+                    .unwrap_or_default(),
+            ),
+            (
+                "published",
+                published
+                    .as_ref()
+                    .map(|p| p.posted)
+                    .unwrap_or(false)
+                    .to_string(),
+            ),
+            ("summary", markdown.clone()),
+        ];
+        for (key, value) in outputs {
+            let _ = crate::ci_output::set_output(key, &value);
+        }
+    }
+
+    // Console.
+    match req.format {
+        OutputFormat::Json => println!("{}", serde_json::to_string_pretty(&review)?),
+        OutputFormat::Text if !req.quiet => {
+            print!(
+                "{}",
+                crate::summary::render_console(&review, &title, &resolved.language)
+            );
+            println!();
+            println!("📄 JSON: {}", req.output_json.display());
+            if let Some(p) = &html_path {
+                println!("🌐 HTML: {}", p.display());
+            }
+            if let Some(p) = &sarif_path {
+                println!("🧾 SARIF: {}", p.display());
+            }
+            if let Some(report) = &published {
+                if report.posted {
+                    println!(
+                        "✅ Published to GitHub ({}, {} inline comment(s){})",
+                        report.event,
+                        report.inline_comments,
+                        report
+                            .review_url
+                            .as_deref()
+                            .map(|u| format!(", {u}"))
+                            .unwrap_or_default()
+                    );
+                } else if let Some(note) = &report.note {
+                    println!("⚠️  Not published: {note}");
+                }
+            }
+        }
+        OutputFormat::Text => {}
+    }
+
+    if req.open {
+        if let Some(path) = &html_path {
+            open_in_browser(path);
+        }
+    }
+
+    let failing_findings = resolved
+        .fail_on
+        .as_ref()
+        .map(|t| review.count_at_least(t))
+        .unwrap_or(0);
+    if failing_findings > 0 {
+        if let Some(threshold) = &resolved.fail_on {
+            eprintln!(
+                "🚨 {failing_findings} finding(s) at severity {} or above (fail_on = {}); exiting with code 1",
+                threshold.as_str(),
+                threshold.as_str().to_ascii_lowercase()
+            );
+        }
+    }
+
+    Ok(ScanOutcome {
+        review,
+        fail_threshold: resolved.fail_on,
+        failing_findings,
+        published,
+        json_path: req.output_json,
+        html_path,
+        sarif_path,
+        diff_description,
+        config_path,
+    })
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn base_request() -> ScanRequest {
+        ScanRequest::new(PathBuf::from("."))
+    }
+
+    #[test]
+    fn resolve_merges_cli_over_config_and_defaults() {
+        let file = config::parse("language: pl\nmin_confidence: 0.7\nfail_on: high\nignore: ['a/**']\nrules: ['never suggest X']\nllm:\n  provider: none\n").unwrap();
+        let mut req = base_request();
+        req.ignore = vec!["b/**".into()];
+        let resolved = resolve(&req, &file).unwrap();
+        assert_eq!(resolved.language, "pl");
+        assert_eq!(resolved.min_confidence, 0.7);
+        assert_eq!(resolved.fail_on, Some(Severity::High));
+        assert_eq!(
+            resolved.ignore,
+            vec!["a/**".to_string(), "b/**".to_string()]
+        );
+        assert_eq!(resolved.rules, vec!["never suggest X".to_string()]);
+        assert!(
+            resolved.llm.providers.is_empty(),
+            "provider none means static-only"
+        );
+
+        req.language = Some("de".into());
+        req.fail_on = Some("none".into());
+        let resolved = resolve(&req, &file).unwrap();
+        assert_eq!(resolved.language, "de");
+        assert_eq!(resolved.fail_on, None);
+    }
+
+    #[test]
+    fn resolve_builds_providers_from_explicit_values() {
+        let mut req = base_request();
+        req.llm_base_url = Some("http://localhost:11434/v1".into());
+        req.model = Some("qwen2.5-coder:7b".into());
+        req.gemini_api_key = Some("key".into());
+        let resolved = resolve(&req, &FileConfig::default()).unwrap();
+        assert_eq!(resolved.llm.providers.len(), 2);
+        assert!(
+            matches!(&resolved.llm.providers[0], LlmProvider::OpenAiCompatible { model, .. } if model == "qwen2.5-coder:7b")
+        );
+        assert!(
+            matches!(&resolved.llm.providers[1], LlmProvider::Gemini { model, .. } if model == DEFAULT_GEMINI_MODEL)
+        );
+
+        let mut req = base_request();
+        req.mock = true;
+        assert_eq!(
+            resolve(&req, &FileConfig::default()).unwrap().llm.providers,
+            vec![LlmProvider::Mock]
+        );
+
+        let mut req = base_request();
+        req.llm_provider = Some("gemini".into());
+        req.gemini_api_key = None;
+        // Only fails when the environment does not provide a key either.
+        if std::env::var("GEMINI_API_KEY").is_err() {
+            assert!(resolve(&req, &FileConfig::default()).is_err());
+        }
+        let mut req = base_request();
+        req.fail_on = Some("sometimes".into());
+        assert!(resolve(&req, &FileConfig::default()).is_err());
+    }
+
+    #[test]
+    fn split_repo_validates_slugs() {
+        assert_eq!(split_repo("octo/cat").unwrap(), ("octo", "cat"));
+        assert_eq!(split_repo("octo/cat.git").unwrap(), ("octo", "cat"));
+        assert!(split_repo("octo").is_err());
+        assert!(split_repo("a/b/c").is_err());
+    }
+
+    #[tokio::test]
+    async fn scan_from_diff_file_in_static_mode_writes_reports_and_exit_code() {
+        // Keep CI integration side effects (job summary, outputs) out of the unit test.
+        // SAFETY: test-local environment manipulation.
+        unsafe { std::env::remove_var("GITHUB_ACTIONS") };
+        let dir = tempfile::tempdir().unwrap();
+        let diff_path = dir.path().join("change.diff");
+        std::fs::write(
+            &diff_path,
+            "diff --git a/src/api.rs b/src/api.rs\n--- a/src/api.rs\n+++ b/src/api.rs\n@@ -1,2 +1,4 @@ pub async fn handle(req: Request) {\n+    let user = req.query(\"u\");\n+    db.query(&format!(\"SELECT * FROM users WHERE name = '{}'\", user)).await;\n }\n",
+        )
+        .unwrap();
+        let mut req = ScanRequest::new(dir.path().to_path_buf());
+        req.source = DiffSource::File(diff_path);
+        req.llm_provider = Some("none".into());
+        req.fail_on = Some("high".into());
+        req.quiet = true;
+        req.output_json = dir.path().join("out/review.json");
+        req.output_html = Some(dir.path().join("out/review.html"));
+        req.output_sarif = Some(dir.path().join("out/review.sarif"));
+        let outcome = run_scan(req).await.unwrap();
+        assert_eq!(
+            outcome.exit_code(),
+            1,
+            "a HIGH taint finding must fail the gate"
+        );
+        assert!(outcome.json_path.exists());
+        assert!(outcome.html_path.as_ref().unwrap().exists());
+        let sarif: serde_json::Value =
+            serde_json::from_str(&std::fs::read_to_string(outcome.sarif_path.unwrap()).unwrap())
+                .unwrap();
+        assert_eq!(sarif["version"], "2.1.0");
+        assert!(
+            outcome
+                .review
+                .pr_summary
+                .notices
+                .iter()
+                .any(|n| n.contains("no model configured"))
+        );
+    }
+}

@@ -1,0 +1,176 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://raw.githubusercontent.com/mysma-9403/altanix/main/schemas/finding.schema.json",
+  "title": "Altanix ProofFinding Schema",
+  "description": "Schema for an evidence-backed code review finding separating severity, confidence tier, and verification lifecycle status.",
+  "type": "object",
+  "required": [
+    "id",
+    "rule_id",
+    "category",
+    "severity",
+    "confidence_tier",
+    "confidence_score",
+    "status",
+    "file",
+    "start_line",
+    "end_line",
+    "title",
+    "message",
+    "evidence",
+    "fix_verified",
+    "analysis_context_id",
+    "commit_sha",
+    "affected_symbols"
+  ],
+  "properties": {
+    "id": {
+      "type": "string",
+      "minLength": 1,
+      "description": "Unique finding identifier within the analysis run."
+    },
+    "rule_id": {
+      "type": "string",
+      "minLength": 1,
+      "description": "Stable semantic or architectural rule identifier (e.g., ALTANIX-ASYNC-001)."
+    },
+    "category": {
+      "type": "string",
+      "description": "Domain classification (Concurrency, Security, Architecture, DatabaseMigration)."
+    },
+    "severity": {
+      "type": "string",
+      "enum": ["Critical", "High", "Medium", "Low", "Info", "CRITICAL", "HIGH", "MEDIUM", "LOW", "INFO"],
+      "description": "Potential impact severity if the issue is triggered."
+    },
+    "confidence_tier": {
+      "type": "string",
+      "enum": ["Proven", "HighProbability", "Hypothesis"],
+      "description": "Certainty tier derived from AST/taint proof completeness and differential reproduction."
+    },
+    "confidence_score": {
+      "type": "number",
+      "minimum": 0.0,
+      "maximum": 1.0,
+      "description": "Calibrated numerical confidence score between 0.0 and 1.0."
+    },
+    "status": {
+      "type": "string",
+      "enum": [
+        "Candidate",
+        "PathConfirmed",
+        "Reproduced",
+        "RegressionTested",
+        "Dismissed",
+        "AcceptedRisk",
+        "candidate",
+        "path_confirmed",
+        "reproduced",
+        "regression_tested",
+        "dismissed",
+        "accepted_risk"
+      ],
+      "description": "Verification lifecycle stage of the finding."
+    },
+    "file": {
+      "type": "string",
+      "minLength": 1,
+      "description": "Repository-relative path of the primary affected file."
+    },
+    "start_line": {
+      "type": "integer",
+      "minimum": 1
+    },
+    "end_line": {
+      "type": "integer",
+      "minimum": 1
+    },
+    "title": {
+      "type": "string",
+      "minLength": 1
+    },
+    "message": {
+      "type": "string",
+      "minLength": 1
+    },
+    "evidence": {
+      "$ref": "https://raw.githubusercontent.com/mysma-9403/altanix/main/schemas/evidence.schema.json"
+    },
+    "suggested_fix": {
+      "type": ["string", "null"],
+      "description": "Optional candidate or closed-loop verified code patch."
+    },
+    "fix_verified": {
+      "type": "boolean",
+      "description": "True only when the suggested fix passed syntax, static re-analysis, and zero-regression checks."
+    },
+    "analysis_context_id": {
+      "type": "string",
+      "minLength": 1,
+      "description": "Identifier linking this finding to the immutable AnalysisFingerprint context."
+    },
+    "commit_sha": {
+      "type": "string",
+      "minLength": 4,
+      "description": "Git commit SHA evaluated when producing this finding."
+    },
+    "affected_symbols": {
+      "type": "array",
+      "items": {
+        "type": "string"
+      },
+      "description": "Fully qualified symbol names impacted by this finding."
+    },
+    "verification_record": {
+      "type": ["object", "null"],
+      "required": ["status", "environment_hash", "duration_ms"],
+      "properties": {
+        "status": {
+          "type": "string"
+        },
+        "command": {
+          "type": ["string", "null"]
+        },
+        "exit_code": {
+          "type": ["integer", "null"]
+        },
+        "redacted_logs": {
+          "type": ["string", "null"]
+        },
+        "environment_hash": {
+          "type": "string"
+        },
+        "duration_ms": {
+          "type": "integer",
+          "minimum": 0
+        }
+      }
+    },
+    "security_risk": {
+      "type": ["object", "null"],
+      "required": [
+        "known_vulnerability",
+        "reachability",
+        "input_control",
+        "exposure",
+        "mitigations_present",
+        "fix_available",
+        "blast_radius_score"
+      ],
+      "properties": {
+        "known_vulnerability": { "type": "boolean" },
+        "reachability": { "type": "boolean" },
+        "input_control": { "type": "boolean" },
+        "exposure": { "type": "string" },
+        "mitigations_present": { "type": "boolean" },
+        "fix_available": { "type": "boolean" },
+        "blast_radius_score": {
+          "type": "integer",
+          "minimum": 1,
+          "maximum": 10
+        }
+      }
+    }
+  },
+  "additionalProperties": false
+}

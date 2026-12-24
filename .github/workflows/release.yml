@@ -1,0 +1,219 @@
+name: Release
+
+on:
+  push:
+    tags:
+      - "v*.*.*"
+  workflow_dispatch:
+
+permissions:
+  contents: write
+  packages: write
+
+env:
+  CARGO_TERM_COLOR: always
+
+jobs:
+  build:
+    name: Build (${{ matrix.asset }})
+    runs-on: ${{ matrix.os }}
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          # Linux binaries carry the optional `server` feature so the container image can `serve`.
+          - os: ubuntu-latest
+            target: x86_64-unknown-linux-musl
+            asset: altanix-linux-amd64.tar.gz
+            features: server
+            deb_arch: amd64
+            docker_arch: amd64
+          - os: ubuntu-24.04-arm
+            target: aarch64-unknown-linux-musl
+            asset: altanix-linux-arm64.tar.gz
+            features: server
+            deb_arch: arm64
+            docker_arch: arm64
+          - os: macos-latest
+            target: aarch64-apple-darwin
+            asset: altanix-darwin-arm64.tar.gz
+          - os: macos-latest
+            target: x86_64-apple-darwin
+            asset: altanix-darwin-amd64.tar.gz
+          - os: windows-latest
+            target: x86_64-pc-windows-msvc
+            asset: altanix-windows-amd64.zip
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: dtolnay/rust-toolchain@stable
+        with:
+          targets: ${{ matrix.target }}
+
+      - uses: Swatinem/rust-cache@v2
+        with:
+          key: ${{ matrix.target }}
+
+      - name: Install musl tools
+        if: contains(matrix.target, 'musl')
+        run: sudo apt-get update && sudo apt-get install -y --no-install-recommends musl-tools
+
+      - name: Build
+        shell: bash
+        run: |
+          features=""
+          if [ -n "${{ matrix.features }}" ]; then features="--features ${{ matrix.features }}"; fi
+          cargo build --release --locked --target "${{ matrix.target }}" ${features}
+
+      - name: Package (tar.gz)
+        if: runner.os != 'Windows'
+        run: |
+          mkdir -p dist
+          cp "target/${{ matrix.target }}/release/altanix" dist/altanix
+          cp LICENSE README.md dist/
+          chmod +x dist/altanix
+          tar -C dist -czf "${{ matrix.asset }}" altanix LICENSE README.md
+
+      - name: Package (zip)
+        if: runner.os == 'Windows'
+        shell: pwsh
+        run: |
+          New-Item -ItemType Directory -Force -Path dist | Out-Null
+          Copy-Item "target/${{ matrix.target }}/release/altanix.exe" dist/altanix.exe
+          Copy-Item LICENSE, README.md dist/
+          Compress-Archive -Path dist/* -DestinationPath "${{ matrix.asset }}" -Force
+
+      - name: Package (.deb)
+        if: matrix.deb_arch != ''
+        run: |
+          VERSION="${GITHUB_REF_NAME#v}"
+          case "$VERSION" in v*|"") VERSION="0.0.0" ;; esac
+          DEB_DIR="deb/altanix_${VERSION}_${{ matrix.deb_arch }}"
+          mkdir -p "${DEB_DIR}/DEBIAN" "${DEB_DIR}/usr/bin" "${DEB_DIR}/usr/share/doc/altanix"
+          cp "target/${{ matrix.target }}/release/altanix" "${DEB_DIR}/usr/bin/altanix"
+          chmod 0755 "${DEB_DIR}/usr/bin/altanix"
+          cp LICENSE "${DEB_DIR}/usr/share/doc/altanix/copyright"
+          cat > "${DEB_DIR}/DEBIAN/control" <<EOF
+          Package: altanix
+          Version: ${VERSION}
+          Section: devel
+          Priority: optional
+          Architecture: ${{ matrix.deb_arch }}
+          Maintainer: Maciej Myszkiewicz <noreply@github.com>
+          Homepage: https://github.com/${{ github.repository }}
+          Description: Evidence-first code review for pull requests
+           Deterministic analyzers (taint flows, deadlocks, dependency advisories,
+           AI-slop guard) plus an optional LLM review that never fabricates findings.
+          EOF
+          dpkg-deb --build "${DEB_DIR}" "altanix_${VERSION}_${{ matrix.deb_arch }}.deb"
+
+      - uses: actions/upload-artifact@v4
+        with:
+          name: ${{ matrix.asset }}
+          path: |
+            ${{ matrix.asset }}
+            altanix_*.deb
+          if-no-files-found: error
+
+  release:
+    name: Publish GitHub release
+    needs: build
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+
+      - uses: actions/download-artifact@v4
+        with:
+          path: artifacts
+          merge-multiple: true
+
+      - name: Checksums
+        run: |
+          cd artifacts
+          sha256sum altanix-* altanix_*.deb > SHA256SUMS
+          cat SHA256SUMS
+
+      - name: Create release
+        if: startsWith(github.ref, 'refs/tags/')
+        uses: softprops/action-gh-release@v2
+        with:
+          generate_release_notes: true
+          files: |
+            artifacts/altanix-*
+            artifacts/altanix_*.deb
+            artifacts/SHA256SUMS
+
+      - name: Move the major version tag so `uses: owner/altanix@vX` follows this release
+        if: startsWith(github.ref, 'refs/tags/')
+        run: |
+          major="${GITHUB_REF_NAME%%.*}"
+          git config user.name "github-actions[bot]"
+          git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+          git tag -f "${major}" "${GITHUB_SHA}"
+          git push -f origin "${major}"
+
+  crate:
+    name: Publish to crates.io
+    needs: release
+    if: startsWith(github.ref, 'refs/tags/')
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: dtolnay/rust-toolchain@stable
+      - name: cargo publish
+        env:
+          CARGO_REGISTRY_TOKEN: ${{ secrets.CARGO_REGISTRY_TOKEN }}
+        run: |
+          if [ -z "${CARGO_REGISTRY_TOKEN}" ]; then
+            echo "CARGO_REGISTRY_TOKEN is not configured; running a dry run only"
+            cargo publish --locked --dry-run
+          else
+            cargo publish --locked
+          fi
+
+  docker:
+    name: Publish container image
+    needs: build
+    if: startsWith(github.ref, 'refs/tags/')
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/download-artifact@v4
+        with:
+          path: artifacts
+          merge-multiple: true
+
+      - name: Unpack Linux binaries for the image
+        run: |
+          mkdir -p dist/linux/amd64 dist/linux/arm64
+          tar -xzf artifacts/altanix-linux-amd64.tar.gz -C dist/linux/amd64 altanix
+          tar -xzf artifacts/altanix-linux-arm64.tar.gz -C dist/linux/arm64 altanix
+          chmod +x dist/linux/*/altanix
+
+      - uses: docker/setup-qemu-action@v3
+      - uses: docker/setup-buildx-action@v3
+      - uses: docker/login-action@v3
+        with:
+          registry: ghcr.io
+          username: ${{ github.actor }}
+          password: ${{ secrets.GITHUB_TOKEN }}
+      - name: Image metadata
+        id: meta
+        uses: docker/metadata-action@v5
+        with:
+          images: ghcr.io/${{ github.repository }}
+          tags: |
+            type=semver,pattern={{version}}
+            type=semver,pattern={{major}}.{{minor}}
+            type=raw,value=latest
+      - uses: docker/build-push-action@v6
+        with:
+          context: .
+          file: deploy/Dockerfile.release
+          platforms: linux/amd64,linux/arm64
+          push: true
+          tags: ${{ steps.meta.outputs.tags }}
+          labels: ${{ steps.meta.outputs.labels }}

@@ -1,3 +1,5 @@
+<p align="center"><img src="assets/logo.svg" alt="Altanix" width="112" height="112"></p>
+
 # Altanix
 
 **Evidence-first code review for pull requests.**

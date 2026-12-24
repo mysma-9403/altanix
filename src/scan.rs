@@ -745,7 +745,7 @@ pub async fn run_scan(req: ScanRequest) -> Result<ScanOutcome> {
 
     // CI integration.
     if crate::ci_output::in_github_actions() {
-        crate::ci_output::emit_annotations(&review);
+        crate::ci_output::emit_annotations(&review, req.format == OutputFormat::Json);
         let markdown = crate::summary::render_review_markdown(
             &review,
             &crate::summary::SummaryOptions {

@@ -1,0 +1,21 @@
+diff --git a/src/main/java/app/Transfer.java b/src/main/java/app/Transfer.java
+new file mode 100644
+--- /dev/null
++++ b/src/main/java/app/Transfer.java
+@@ -0,0 +1,16 @@
++public class Transfer {
++    void a(Object x, Object y) {
++        synchronized (x) {
++            synchronized (y) {
++                work();
++            }
++        }
++    }
++    void b(Object x, Object y) {
++        synchronized (y) {
++            synchronized (x) {
++                work();
++            }
++        }
++    }
++}

@@ -15,6 +15,14 @@ All notable changes to this project are documented here. The format follows
   queries, `shell_exec`/`passthru`), Ruby (`params`, `find_by_sql`, `connection.execute`,
   `Open3`/`IO.popen`) and Kotlin (Ktor `call.request`, JDBC), with `"$var"`, `"${var}"`,
   `"{$var}"` and `"#{var}"` interpolation recognised as string composition.
+- Concurrency analysis for Java/Kotlin `synchronized` and C# `lock` blocks, explicit
+  `lock()/acquire()` pairs (Java `ReentrantLock`, Python `threading.Lock`, C++ `std::mutex`)
+  and C++ RAII guards: lock-order inversions across languages, double acquisition of
+  non-reentrant locks; reentrant monitors are not flagged.
+- Hardcoded-secret detection recognises GitHub, GitLab, npm, OpenAI, Anthropic, AWS, Slack,
+  Stripe live, Google and SendGrid credentials, private keys, JWTs and quoted
+  `password`/`secret` literals, and skips placeholders, environment lookups and scanner
+  pattern definitions.
 - Analyzer corpus cases for Java, Kotlin, C#, PHP and Ruby (SQL and command injection,
   prepared statements and placeholders).
 - `GEMINI_BASE_URL` to route Gemini requests through a gateway; configurable retry backoff.

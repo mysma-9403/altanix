@@ -1,0 +1,16 @@
+diff --git a/app/transfer.py b/app/transfer.py
+new file mode 100644
+--- /dev/null
++++ b/app/transfer.py
+@@ -0,0 +1,11 @@
++def move_a(a, b):
++    a.acquire()
++    b.acquire()
++    b.release()
++    a.release()
++
++def move_b(a, b):
++    b.acquire()
++    a.acquire()
++    a.release()
++    b.release()

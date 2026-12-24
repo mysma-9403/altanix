@@ -65,6 +65,47 @@ static GO_LOCK_REGEX: LazyLock<Regex> = LazyLock::new(|| {
         .unwrap()
 });
 
+/// Block-scoped, reentrant locks: Java/Kotlin `synchronized (x) {`, C# `lock (x) {`.
+/// Re-entering the same monitor is legal, so only the acquisition order matters.
+static BLOCK_LOCK_REGEX: LazyLock<Regex> = LazyLock::new(|| {
+    Regex::new(r"^\s*(?:synchronized|lock)\s*\(\s*([A-Za-z_][A-Za-z0-9_.]*)\s*\)\s*\{?\s*$")
+        .unwrap()
+});
+
+/// Explicit acquire/release calls: Java `ReentrantLock`, Python `threading.Lock`,
+/// C++ `std::mutex` (`x.lock()`, `x.acquire()`, `x.unlock()`, `x.release()`).
+static EXPLICIT_LOCK_REGEX: LazyLock<Regex> = LazyLock::new(|| {
+    Regex::new(r"^\s*([A-Za-z_][A-Za-z0-9_.]*)\.(lock|acquire|unlock|release)\(\)\s*;?\s*$")
+        .unwrap()
+});
+
+/// C++ RAII guards: `std::lock_guard<std::mutex> g(m);`, `std::unique_lock<std::mutex> lk(m);`.
+static CPP_GUARD_REGEX: LazyLock<Regex> = LazyLock::new(|| {
+    Regex::new(
+        r"^\s*(?:std::)?(?:lock_guard|unique_lock|shared_lock|scoped_lock)(?:<[^>]*>)?\s+([A-Za-z_][A-Za-z0-9_]*)\s*\(\s*([A-Za-z_][A-Za-z0-9_.>-]*)\s*\)",
+    )
+    .unwrap()
+});
+
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum LockDialect {
+    /// Rust and Go: guard bindings and `Lock()/Unlock()` pairs handled by the dedicated regexes.
+    Native,
+    /// Java, Kotlin, Scala, C#: monitors are reentrant.
+    Reentrant,
+    /// Python, C/C++ and everything else: explicit locks are not reentrant.
+    Explicit,
+}
+
+fn dialect_of(path: &str) -> LockDialect {
+    let ext = path.rsplit('.').next().unwrap_or("").to_ascii_lowercase();
+    match ext.as_str() {
+        "rs" | "go" => LockDialect::Native,
+        "java" | "kt" | "kts" | "scala" | "cs" => LockDialect::Reentrant,
+        _ => LockDialect::Explicit,
+    }
+}
+
 static FN_START_REGEX: LazyLock<Regex> = LazyLock::new(|| {
     Regex::new(r"^\s*(?:pub(?:\([^)]*\))?\s+)?(?:async\s+)?(?:unsafe\s+)?fn\s+([A-Za-z_][A-Za-z0-9_]*)|^\s*func\s+(?:\([^)]*\)\s*)?([A-Za-z_][A-Za-z0-9_]*)\s*\(").unwrap()
 });
@@ -121,6 +162,7 @@ impl DeadlockDetector {
         for file in files {
             let mut current_fn = "global".to_string();
             let mut in_async_fn = false;
+            let dialect = dialect_of(&file.new_path);
 
             for hunk in &file.hunks {
                 if hunk.header_comment.contains("async fn ") {
@@ -168,7 +210,111 @@ impl DeadlockDetector {
                         held.retain(|g| g.guard_var != dropped);
                     }
 
-                    if let Some(caps) = GO_LOCK_REGEX.captures(content) {
+                    if dialect != LockDialect::Native
+                        && let Some(caps) = BLOCK_LOCK_REGEX.captures(content)
+                    {
+                        let target = caps[1].to_string();
+                        if is_added {
+                            if dialect == LockDialect::Explicit {
+                                Self::check_reacquire(
+                                    &mut hazards,
+                                    file,
+                                    line_num,
+                                    &held,
+                                    &target,
+                                    "lock",
+                                );
+                            }
+                            for g in &held {
+                                nested_pairs.push((
+                                    g.target.clone(),
+                                    target.clone(),
+                                    file.new_path.clone(),
+                                    line_num,
+                                ));
+                            }
+                        }
+                        // Released when the block closes, so the guard lives at the inner depth.
+                        held.push(HeldGuard {
+                            guard_var: target.clone(),
+                            target,
+                            op: "lock".to_string(),
+                            line: line_num,
+                            depth: depth + 1,
+                            is_async: false,
+                        });
+                    } else if dialect != LockDialect::Native
+                        && let Some(caps) = EXPLICIT_LOCK_REGEX.captures(content)
+                    {
+                        let target = caps[1].to_string();
+                        let op = caps[2].to_string();
+                        match op.as_str() {
+                            "lock" | "acquire" => {
+                                if is_added {
+                                    let reentrant = dialect == LockDialect::Reentrant
+                                        || target.to_ascii_lowercase().contains("rlock");
+                                    if !reentrant {
+                                        Self::check_reacquire(
+                                            &mut hazards,
+                                            file,
+                                            line_num,
+                                            &held,
+                                            &target,
+                                            &op,
+                                        );
+                                    }
+                                    for g in &held {
+                                        nested_pairs.push((
+                                            g.target.clone(),
+                                            target.clone(),
+                                            file.new_path.clone(),
+                                            line_num,
+                                        ));
+                                    }
+                                }
+                                held.push(HeldGuard {
+                                    guard_var: target.clone(),
+                                    target,
+                                    op,
+                                    line: line_num,
+                                    depth,
+                                    is_async: false,
+                                });
+                            }
+                            _ => held.retain(|g| g.target != target),
+                        }
+                    } else if dialect != LockDialect::Native
+                        && let Some(caps) = CPP_GUARD_REGEX.captures(content)
+                    {
+                        let guard_var = caps[1].to_string();
+                        let target = caps[2].to_string();
+                        if is_added {
+                            Self::check_reacquire(
+                                &mut hazards,
+                                file,
+                                line_num,
+                                &held,
+                                &target,
+                                "lock",
+                            );
+                            for g in &held {
+                                nested_pairs.push((
+                                    g.target.clone(),
+                                    target.clone(),
+                                    file.new_path.clone(),
+                                    line_num,
+                                ));
+                            }
+                        }
+                        held.push(HeldGuard {
+                            guard_var,
+                            target,
+                            op: "lock".to_string(),
+                            line: line_num,
+                            depth,
+                            is_async: false,
+                        });
+                    } else if let Some(caps) = GO_LOCK_REGEX.captures(content) {
                         let is_defer = caps.get(1).is_some();
                         let target = caps[2].to_string();
                         let op = caps[3].to_string();
@@ -459,5 +605,127 @@ mod tests {
             hazards[0].hazard_kind,
             ConcurrencyHazardKind::DoubleLockingSelf
         );
+    }
+
+    fn diff_for(path: &str, lines: &[&str]) -> Vec<FileDiff> {
+        let body: String = lines.iter().map(|l| format!("+{l}\n")).collect();
+        crate::diff_parser::DiffParser::parse(&format!(
+            "diff --git a/{path} b/{path}\n--- /dev/null\n+++ b/{path}\n@@ -0,0 +1,{} @@\n{body}",
+            lines.len()
+        ))
+    }
+
+    #[test]
+    fn java_synchronized_order_inversion_is_reported_but_reentrant_nesting_is_not() {
+        let files = diff_for(
+            "src/main/java/app/Transfer.java",
+            &[
+                "public class Transfer {",
+                "    void a(Object x, Object y) {",
+                "        synchronized (x) {",
+                "            synchronized (y) {",
+                "                work();",
+                "            }",
+                "        }",
+                "    }",
+                "    void b(Object x, Object y) {",
+                "        synchronized (y) {",
+                "            synchronized (x) {",
+                "                work();",
+                "            }",
+                "        }",
+                "    }",
+                "    void c(Object x) {",
+                "        synchronized (x) {",
+                "            synchronized (x) {",
+                "                work();",
+                "            }",
+                "        }",
+                "    }",
+                "}",
+            ],
+        );
+        let hazards = DeadlockDetector::analyze_diff(&files);
+        assert_eq!(hazards.len(), 1, "{hazards:?}");
+        assert!(matches!(
+            hazards[0].hazard_kind,
+            ConcurrencyHazardKind::LockOrderInversion
+        ));
+        assert_eq!(hazards[0].line_number, 4);
+    }
+
+    #[test]
+    fn python_acquire_inversion_and_double_acquire_are_reported() {
+        let files = diff_for(
+            "app/transfer.py",
+            &[
+                "def move_a(a, b):",
+                "    a.acquire()",
+                "    b.acquire()",
+                "    b.release()",
+                "    a.release()",
+                "",
+                "def move_b(a, b):",
+                "    b.acquire()",
+                "    a.acquire()",
+                "    a.acquire()",
+                "    a.release()",
+                "    b.release()",
+            ],
+        );
+        let hazards = DeadlockDetector::analyze_diff(&files);
+        let kinds: Vec<_> = hazards
+            .iter()
+            .map(|h| (h.line_number, h.hazard_kind.clone()))
+            .collect();
+        assert!(
+            kinds.contains(&(10, ConcurrencyHazardKind::DoubleLockingSelf)),
+            "{kinds:?}"
+        );
+        assert!(
+            kinds.contains(&(3, ConcurrencyHazardKind::LockOrderInversion)),
+            "{kinds:?}"
+        );
+    }
+
+    #[test]
+    fn cpp_lock_guard_inversion_is_reported_and_scoped_by_braces() {
+        let files = diff_for(
+            "src/bank.cpp",
+            &[
+                "void transfer_ab(Account& a, Account& b) {",
+                "    std::lock_guard<std::mutex> la(a.m);",
+                "    std::lock_guard<std::mutex> lb(b.m);",
+                "}",
+                "void transfer_ba(Account& a, Account& b) {",
+                "    std::lock_guard<std::mutex> lb(b.m);",
+                "    std::lock_guard<std::mutex> la(a.m);",
+                "}",
+                "void again(Account& a) {",
+                "    std::lock_guard<std::mutex> la(a.m);",
+                "}",
+            ],
+        );
+        let hazards = DeadlockDetector::analyze_diff(&files);
+        assert_eq!(hazards.len(), 1, "{hazards:?}");
+        assert!(matches!(
+            hazards[0].hazard_kind,
+            ConcurrencyHazardKind::LockOrderInversion
+        ));
+        assert_eq!(hazards[0].line_number, 3);
+    }
+
+    #[test]
+    fn rust_files_ignore_the_foreign_lock_dialects() {
+        let files = diff_for(
+            "src/lib.rs",
+            &[
+                "fn f(m: &Mutex<u8>) {",
+                "    m.lock();",
+                "    m.lock();",
+                "}",
+            ],
+        );
+        assert!(DeadlockDetector::analyze_diff(&files).is_empty());
     }
 }

@@ -1,0 +1,12 @@
+diff --git a/src/main/kotlin/app/Routes.kt b/src/main/kotlin/app/Routes.kt
+new file mode 100644
+--- /dev/null
++++ b/src/main/kotlin/app/Routes.kt
+@@ -0,0 +1,7 @@
++fun Route.users(conn: Connection) {
++    get("/users") {
++        val id = call.request.queryParameters["id"]
++        val rs = conn.createStatement().executeQuery("SELECT * FROM users WHERE id = $id")
++        call.respondText(rs.toString())
++    }
++}

@@ -257,11 +257,12 @@ CLI or the action. See [docs/self-hosting.md](docs/self-hosting.md).
 
 - The deterministic analyzers are pattern-based and explainable, not full
   semantic analysis. They are tuned for Rust, TypeScript/JavaScript, Python, Go,
-  Java, C# and Dart/Flutter; other languages get the LLM stages and the generic checks.
+  Java, Kotlin, C#, PHP, Ruby and Dart/Flutter; other languages get the LLM stages
+  and the generic checks.
 - LLM findings depend on the model you bring. They carry their confidence and
   are marked `llm`; treat them as a second reviewer, not as ground truth.
 - The analyzer corpus in `tests/fixtures/analyzers` holds true and false
-  positives across Rust, Python, JavaScript, Go, Java and C#; `cargo test corpus`
+  positives across Rust, Python, JavaScript, Go, Java, Kotlin, C#, PHP and Ruby; `cargo test corpus`
   runs it. Published precision and recall numbers on top of it are the next step.
   Run `altanix scan --mock` or the demo in `examples/demo-repo` to see the whole
   pipeline end to end.

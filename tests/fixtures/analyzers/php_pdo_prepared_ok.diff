@@ -1,0 +1,14 @@
+diff --git a/src/UserRepository.php b/src/UserRepository.php
+new file mode 100644
+--- /dev/null
++++ b/src/UserRepository.php
+@@ -0,0 +1,9 @@
++<?php
++class UserRepository {
++    public function find(PDO $pdo) {
++        $id = $_GET['id'];
++        $stmt = $pdo->prepare("SELECT * FROM users WHERE id = :id");
++        $stmt->execute([':id' => $id]);
++        return $stmt->fetch();
++    }
++}

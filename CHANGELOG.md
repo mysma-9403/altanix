@@ -4,6 +4,12 @@ All notable changes to this project are documented here. The format follows
 [Keep a Changelog](https://keepachangelog.com/en/1.1.0/) and the project uses
 [Semantic Versioning](https://semver.org/).
 
+## [0.1.2] - 2026-12-24
+
+### Fixed
+- The action aborted with `EXTRA_ARGS: unbound variable` when `extra_args` was
+  left empty (the default). CI now also runs the action with default inputs.
+
 ## [0.1.1] - 2026-12-24
 
 ### Fixed

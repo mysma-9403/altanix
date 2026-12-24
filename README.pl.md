@@ -25,7 +25,9 @@ Pełna dokumentacja po angielsku: [README.md](README.md).
 ## Szybki start
 
 ```bash
-# Instalacja (macOS / Linux)
+# Instalacja: Homebrew (macOS / Linux)
+brew install mysma-9403/tap/altanix
+# albo skrypt instalacyjny
 curl -fsSL https://raw.githubusercontent.com/mysma-9403/altanix/main/install.sh | bash
 # lub ze źródeł
 cargo install --locked --git https://github.com/mysma-9403/altanix altanix

@@ -6,7 +6,7 @@
   "architecture": {
     "64bit": {
       "url": "https://github.com/mysma-9403/altanix/releases/download/v0.1.2/altanix-windows-amd64.zip",
-      "hash": "WINDOWS_AMD64_SHA256"
+      "hash": "a2f7858eb9d2453cefe45334c0cad58eb35ad032c1dcc33de5c6ad277f17f479"
     }
   },
   "bin": "altanix.exe",
@@ -16,11 +16,11 @@
   "autoupdate": {
     "architecture": {
       "64bit": {
-        "url": "https://github.com/mysma-9403/altanix/releases/download/v$version/altanix-windows-amd64.zip"
+        "url": "https://github.com/mysma-9403/altanix/releases/download/v0.1.2/altanix-windows-amd64.zip"
       }
     },
     "hash": {
-      "url": "https://github.com/mysma-9403/altanix/releases/download/v$version/SHA256SUMS"
+      "url": "https://github.com/mysma-9403/altanix/releases/download/v0.1.2/SHA256SUMS"
     }
   }
 }

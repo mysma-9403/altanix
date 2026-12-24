@@ -53,7 +53,10 @@ Other design choices:
 ### Install
 
 ```bash
-# macOS / Linux
+# Homebrew (macOS, Linux)
+brew install mysma-9403/tap/altanix
+
+# macOS / Linux installer script
 curl -fsSL https://raw.githubusercontent.com/mysma-9403/altanix/main/install.sh | bash
 
 # Windows (PowerShell)

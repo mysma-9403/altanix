@@ -91,7 +91,7 @@ jobs:
         run: |
           ./target/release/altanix scan --diff-file examples/demo-repo/PR_WALKTHROUGH.diff --mock --json --no-publish -q \
             | jq -e '.pr_summary.engines | index("mock")'
-      - name: Action smoke test (local build)
+      - name: Action smoke test (local build, demo diff)
         uses: ./
         with:
           version: local
@@ -99,3 +99,9 @@ jobs:
           publish: 'false'
           fail_on: none
           extra_args: --diff-file examples/demo-repo/PR_WALKTHROUGH.diff
+
+      - name: Action smoke test (default inputs, no pull request)
+        uses: ./
+        with:
+          version: local
+          publish: 'false'

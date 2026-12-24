@@ -158,13 +158,13 @@ runs:
           --output "${REPORT_DIR}/review_result.json"
           --html-output "${REPORT_DIR}/review_report.html"
           --sarif-output "${SARIF_FILE}")
-        if [ -n "${PR_NUMBER}" ]; then
+        if [ -n "${PR_NUMBER:-}" ]; then
           args+=(--pr "${PR_NUMBER}")
         fi
-        if [ "${PUBLISH}" != "true" ]; then
+        if [ "${PUBLISH:-true}" != "true" ]; then
           args+=(--no-publish)
         fi
-        if [ -n "${EXTRA_ARGS}" ]; then
+        if [ -n "${EXTRA_ARGS:-}" ]; then
           # shellcheck disable=SC2206
           args+=(${EXTRA_ARGS})
         fi

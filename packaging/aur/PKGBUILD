@@ -12,8 +12,8 @@ provides=('altanix')
 conflicts=('altanix')
 source_x86_64=("${_pkgname}-${pkgver}-linux-amd64.tar.gz::${url}/releases/download/v${pkgver}/altanix-linux-amd64.tar.gz")
 source_aarch64=("${_pkgname}-${pkgver}-linux-arm64.tar.gz::${url}/releases/download/v${pkgver}/altanix-linux-arm64.tar.gz")
-sha256sums_x86_64=('LINUX_AMD64_SHA256')
-sha256sums_aarch64=('LINUX_ARM64_SHA256')
+sha256sums_x86_64=('515762e770e361e4c3466863d5a5ac5422be569678d521d2e1b788d4f812dffa')
+sha256sums_aarch64=('9ac033a6605b69260f579b51b2d1dab628eef38d28fe4719eedd1ddb22e2c301')
 
 package() {
     install -Dm755 "${srcdir}/altanix" "${pkgdir}/usr/bin/altanix"

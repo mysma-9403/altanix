@@ -35,6 +35,6 @@ Installers:
       - RelativeFilePath: altanix.exe
         PortableCommandAlias: altanix
     InstallerUrl: https://github.com/mysma-9403/altanix/releases/download/v0.3.0/altanix-windows-amd64.zip
-    InstallerSha256: WINDOWS_AMD64_SHA256
+    InstallerSha256: 563cbb3606c8bc2189f882d41eba182e6c1a13c63c48ac98f5b59730b234a8ab
 ManifestType: singleton
 ManifestVersion: 1.6.0

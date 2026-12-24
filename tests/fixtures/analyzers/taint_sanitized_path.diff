@@ -1,0 +1,10 @@
+diff --git a/src/files.rs b/src/files.rs
+new file mode 100644
+--- /dev/null
++++ b/src/files.rs
+@@ -0,0 +1,5 @@
++pub async fn read(req: Request) -> std::io::Result<String> {
++    let raw = req.query("file");
++    let safe = sanitize_path(raw);
++    std::fs::read_to_string(&safe)
++}

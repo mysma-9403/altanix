@@ -1,0 +1,12 @@
+diff --git a/src/clean.rs b/src/clean.rs
+new file mode 100644
+--- /dev/null
++++ b/src/clean.rs
+@@ -0,0 +1,7 @@
++/// Parses a port number from configuration.
++pub fn parse_port(raw: &str) -> Result<u16, String> {
++    raw.trim()
++        .parse::<u16>()
++        .map_err(|e| format!("invalid port {raw:?}: {e}"))
++}
++

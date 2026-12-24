@@ -1,0 +1,1 @@
+{"must_not":["SECURITY","BUG","CONCURRENCY","ARCHITECTURE_PATTERN"],"skipped_files":["Cargo.lock"]}

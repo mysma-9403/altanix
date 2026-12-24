@@ -1,0 +1,1 @@
+{"must":[{"category":"SECURITY","file":"internal/http/users.go","line":3,"cwe":"CWE-89"}]}

@@ -1,0 +1,11 @@
+diff --git a/svc/cache.go b/svc/cache.go
+new file mode 100644
+--- /dev/null
++++ b/svc/cache.go
+@@ -0,0 +1,6 @@
++func (c *Cache) Set(k string, v string) {
++	c.mu.Lock()
++	c.items[k] = v
++	c.mu.Lock()
++	c.mu.Unlock()
++}

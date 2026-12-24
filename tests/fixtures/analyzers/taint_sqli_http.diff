@@ -1,0 +1,11 @@
+diff --git a/src/api.rs b/src/api.rs
+new file mode 100644
+--- /dev/null
++++ b/src/api.rs
+@@ -0,0 +1,6 @@
++use crate::db::Database;
++
++pub async fn handle(req: Request, db: &Database) {
++    let user_id = req.query("user_id");
++    let query = format!("SELECT * FROM users WHERE id = '{}'", user_id);
++    db.query(&query).await;

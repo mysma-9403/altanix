@@ -1,0 +1,10 @@
+diff --git a/src/worker.rs b/src/worker.rs
+new file mode 100644
+--- /dev/null
++++ b/src/worker.rs
+@@ -0,0 +1,5 @@
++pub async fn process_job(pool: &std::sync::Mutex<Pool>) {
++    let guard = pool.lock().unwrap();
++    fetch_remote_data().await;
++    guard.record();
++}

@@ -404,10 +404,10 @@ impl TaintAnalyzer {
             severity: severity_for(source_kind).to_string(),
             cwe_id: sink_kind.cwe_id().to_string(),
             description: format!(
-                "Untrusted data from {} (`{}`) reaches a {} sink without a recognizable sanitizer.",
+                "Untrusted {} reaches a {} sink through `{}` without a recognizable sanitizer.",
                 source_label(source_kind),
-                source_variable,
-                sink_kind.label()
+                sink_kind.label(),
+                source_variable
             ),
             suggested_sanitizer: suggestion.to_string(),
         }

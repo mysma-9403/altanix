@@ -94,6 +94,9 @@ altanix scan --base origin/main --fail-on high # exit code 1 when a HIGH or CRIT
 altanix init --workflow   # writes .altanix.yml and .github/workflows/altanix.yml
 ```
 
+A real review posted by the action, including an inline finding on an SQL
+injection in the demo corpus: [pull request #11](https://github.com/mysma-9403/altanix/pull/11).
+
 ## GitHub Action
 
 ```yaml

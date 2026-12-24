@@ -1,0 +1,12 @@
+diff --git a/app/views.py b/app/views.py
+new file mode 100644
+--- /dev/null
++++ b/app/views.py
+@@ -0,0 +1,7 @@
++from flask import request
++
++
++def user(cursor):
++    user_id = request.args.get("id")
++    cursor.execute(f"SELECT * FROM users WHERE id = {user_id}")
++    return cursor.fetchone()

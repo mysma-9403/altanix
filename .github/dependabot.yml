@@ -7,6 +7,10 @@ updates:
     groups:
       cargo-minor:
         update-types: [minor, patch]
+    ignore:
+      # Major bumps (hmac, sha2, jsonwebtoken, axum) need code changes; handled manually.
+      - dependency-name: "*"
+        update-types: ["version-update:semver-major"]
   - package-ecosystem: github-actions
     directory: /
     schedule:

@@ -265,3 +265,38 @@ fn format_diff_and_analyzers_work_outside_a_git_repository() {
         .assert()
         .stdout(predicate::str::contains("\"findings\""));
 }
+
+#[test]
+fn empty_environment_values_are_treated_as_unset() {
+    let dir = tempfile::tempdir().unwrap();
+    let diff = write_demo_diff(dir.path());
+    let output = altanix(dir.path())
+        .env("ALTANIX_MIN_CONFIDENCE", "")
+        .env("ALTANIX_LANGUAGE", "")
+        .env("ALTANIX_FAIL_ON", "")
+        .env("GEMINI_API_KEY", "")
+        .env("LLM_BASE_URL", "")
+        .env("ALTANIX_MODEL", "")
+        .args([
+            "scan",
+            "--diff-file",
+            diff.to_str().unwrap(),
+            "--json",
+            "--quiet",
+            "--no-publish",
+            "--output",
+            "out/r.json",
+        ])
+        .assert()
+        .success()
+        .get_output()
+        .clone();
+    let review: serde_json::Value = serde_json::from_slice(&output.stdout).unwrap();
+    assert!(
+        review["pr_summary"]["notices"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .any(|n| n.as_str().unwrap().contains("no model configured"))
+    );
+}

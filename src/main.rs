@@ -156,7 +156,7 @@ struct ReviewArgs {
 
     /// Minimum confidence (0.0-1.0) for a finding to be reported
     #[arg(long, env = "ALTANIX_MIN_CONFIDENCE", value_name = "SCORE")]
-    min_confidence: Option<f64>,
+    min_confidence: Option<String>,
 
     /// Exit with code 1 when a finding of at least this severity exists: none, low, medium, high, critical
     #[arg(long, env = "ALTANIX_FAIL_ON", value_name = "SEVERITY")]
@@ -227,19 +227,28 @@ struct ReviewArgs {
     llm: LlmArgs,
 }
 
+/// Empty strings (typically an unset CI input exported as an empty variable) mean "not given".
+fn non_empty(value: Option<String>) -> Option<String> {
+    value
+        .map(|s| s.trim().to_string())
+        .filter(|s| !s.is_empty())
+}
+
 impl ReviewArgs {
-    fn apply(&self, req: &mut ScanRequest, quiet: bool) {
-        req.language = self.language.clone();
-        req.min_confidence = self.min_confidence;
-        req.fail_on = self
-            .fail_on
-            .clone()
-            .or_else(|| match self.fail_on_critical {
-                Some(true) => Some("critical".to_string()),
-                Some(false) => Some("none".to_string()),
-                None => None,
-            });
-        req.request_changes_on = self.request_changes_on.clone();
+    fn apply(&self, req: &mut ScanRequest, quiet: bool) -> Result<()> {
+        req.language = non_empty(self.language.clone());
+        req.min_confidence = match non_empty(self.min_confidence.clone()) {
+            Some(raw) => Some(raw.parse::<f64>().with_context(|| {
+                format!("--min-confidence must be a number between 0.0 and 1.0, got '{raw}'")
+            })?),
+            None => None,
+        };
+        req.fail_on = non_empty(self.fail_on.clone()).or_else(|| match self.fail_on_critical {
+            Some(true) => Some("critical".to_string()),
+            Some(false) => Some("none".to_string()),
+            None => None,
+        });
+        req.request_changes_on = non_empty(self.request_changes_on.clone());
         req.ignore = self.ignore.clone();
         req.rules = self.rules.clone();
         req.max_diff_chars = self.max_diff_chars;
@@ -265,12 +274,17 @@ impl ReviewArgs {
             OutputFormat::Text
         };
         req.mock = self.llm.mock;
-        req.llm_provider = self.llm.llm_provider.clone();
-        req.gemini_api_key = self.llm.gemini_api_key.clone();
-        req.model = self.llm.model.clone();
-        req.llm_base_url = self.llm.llm_base_url.clone();
-        req.llm_api_key = self.llm.llm_api_key.clone();
-        req.prompts_dir = self.llm.prompts_dir.clone();
+        req.llm_provider = non_empty(self.llm.llm_provider.clone());
+        req.gemini_api_key = non_empty(self.llm.gemini_api_key.clone());
+        req.model = non_empty(self.llm.model.clone());
+        req.llm_base_url = non_empty(self.llm.llm_base_url.clone());
+        req.llm_api_key = non_empty(self.llm.llm_api_key.clone());
+        req.prompts_dir = self
+            .llm
+            .prompts_dir
+            .clone()
+            .filter(|p| !p.as_os_str().is_empty());
+        Ok(())
     }
 }
 
@@ -683,7 +697,7 @@ async fn run() -> Result<ExitCode> {
             review,
         } => {
             let mut req = ScanRequest::new(cwd);
-            review.apply(&mut req, cli.quiet);
+            review.apply(&mut req, cli.quiet)?;
             req.base = base;
             req.source = if let Some(path) = diff_file {
                 DiffSource::File(path)
@@ -705,15 +719,15 @@ async fn run() -> Result<ExitCode> {
                         .and_then(|n| n.parse().ok())
                 })
             });
-            req.repo = repo;
+            req.repo = non_empty(repo);
             req.pr = pr;
-            req.github_token = github_token;
+            req.github_token = non_empty(github_token);
             req.publish = publish
                 || (!no_publish
                     && req.repo.is_some()
                     && req.pr.is_some()
                     && ci_output::in_github_actions());
-            let outcome = scan::run_scan(req).await?;
+            let outcome = Box::pin(scan::run_scan(req)).await?;
             Ok(ExitCode::from(outcome.exit_code() as u8))
         }
 
@@ -736,14 +750,14 @@ async fn run() -> Result<ExitCode> {
                 );
             }
             let mut req = ScanRequest::new(cwd);
-            review.apply(&mut req, cli.quiet);
+            review.apply(&mut req, cli.quiet)?;
             req.source = DiffSource::GitHub;
             req.repo = Some(format!("{owner}/{repo}"));
             req.pr = Some(pr);
             req.github_token = token;
             req.publish = publish;
             req.title = Some(format!("{owner}/{repo}#{pr}"));
-            let outcome = scan::run_scan(req).await?;
+            let outcome = Box::pin(scan::run_scan(req)).await?;
             Ok(ExitCode::from(outcome.exit_code() as u8))
         }
 
@@ -758,10 +772,10 @@ async fn run() -> Result<ExitCode> {
             let gl = gitlab::GitLabClient::new(gitlab_url, gitlab_token);
             let raw_diff = gl.fetch_mr_diff(&project_id, mr).await?;
             let mut req = ScanRequest::new(cwd);
-            review.apply(&mut req, cli.quiet);
+            review.apply(&mut req, cli.quiet)?;
             req.source = DiffSource::Inline(raw_diff);
             req.title = Some(format!("{project_id}!{mr}"));
-            let outcome = scan::run_scan(req).await?;
+            let outcome = Box::pin(scan::run_scan(req)).await?;
             if publish {
                 let language = outcome
                     .review
@@ -1400,12 +1414,43 @@ async fn run() -> Result<ExitCode> {
     }
 }
 
-#[tokio::main]
-async fn main() -> ExitCode {
-    match run().await {
+fn main() -> ExitCode {
+    // A review builds large futures. Running them on a dedicated thread with a
+    // generous stack keeps debug builds safe on platforms whose main thread has
+    // a small stack (1 MiB on Windows); the reservation is virtual memory only.
+    let worker = std::thread::Builder::new()
+        .name("altanix-main".to_string())
+        .stack_size(64 * 1024 * 1024)
+        .spawn(|| {
+            let runtime = match tokio::runtime::Builder::new_multi_thread()
+                .enable_all()
+                .thread_stack_size(16 * 1024 * 1024)
+                .build()
+            {
+                Ok(rt) => rt,
+                Err(e) => {
+                    eprintln!("error: cannot start the async runtime: {e}");
+                    return ExitCode::from(2);
+                }
+            };
+            runtime.block_on(async {
+                match run().await {
+                    Ok(code) => code,
+                    Err(e) => {
+                        eprintln!("error: {e:#}");
+                        ExitCode::from(2)
+                    }
+                }
+            })
+        });
+    match worker.and_then(|handle| {
+        handle
+            .join()
+            .map_err(|_| std::io::Error::other("main worker thread panicked"))
+    }) {
         Ok(code) => code,
         Err(e) => {
-            eprintln!("error: {e:#}");
+            eprintln!("error: {e}");
             ExitCode::from(2)
         }
     }

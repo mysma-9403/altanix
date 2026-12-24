@@ -281,7 +281,13 @@ pub fn resolve(req: &ScanRequest, file: &FileConfig) -> Result<Resolved> {
                             .filter(|_| file.llm.base_url.is_none())
                     })
                     .unwrap_or_else(|| DEFAULT_GEMINI_MODEL.to_string());
-                providers.push(LlmProvider::Gemini { api_key, model });
+                providers.push(LlmProvider::Gemini {
+                    api_key,
+                    model,
+                    base_url: env_non_empty("GEMINI_BASE_URL").unwrap_or_else(|| {
+                        crate::orchestrator::DEFAULT_GEMINI_BASE_URL.to_string()
+                    }),
+                });
             } else if provider != "auto" {
                 bail!("llm.provider is '{provider}' but GEMINI_API_KEY is not set");
             }
@@ -327,6 +333,7 @@ pub fn resolve(req: &ScanRequest, file: &FileConfig) -> Result<Resolved> {
             providers,
             timeout,
             max_attempts: crate::orchestrator::DEFAULT_LLM_ATTEMPTS,
+            retry_backoff: Duration::from_secs(1),
         },
     })
 }
@@ -593,6 +600,7 @@ fn normalize_request(mut req: ScanRequest) -> ScanRequest {
 
 /// Runs a complete scan.
 pub async fn run_scan(req: ScanRequest) -> Result<ScanOutcome> {
+    let started = std::time::Instant::now();
     let req = normalize_request(req);
     let loaded = config::load_from_dir(&req.cwd)?;
     let config_path = loaded.as_ref().map(|l| l.path.clone());
@@ -848,6 +856,7 @@ pub async fn run_scan(req: ScanRequest) -> Result<ScanOutcome> {
                 crate::summary::render_console(&review, &title, &resolved.language)
             );
             println!();
+            println!("⏱  {:.1}s", started.elapsed().as_secs_f64());
             println!("📄 JSON: {}", req.output_json.display());
             if let Some(p) = &html_path {
                 println!("🌐 HTML: {}", p.display());

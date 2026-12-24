@@ -45,6 +45,8 @@ force one of them.
 `--llm-provider none` (or `llm.provider: none` in `.altanix.yml`) runs only
 the deterministic analyzers. The review's notices say so.
 
+Set `GEMINI_BASE_URL` to route requests through a gateway or proxy.
+
 ## Reliability rules
 
 - **Timeouts and retries.** 90 seconds per request (`ALTANIX_LLM_TIMEOUT_SECS`),
@@ -53,8 +55,10 @@ the deterministic analyzers. The review's notices say so.
 - **JSON validation.** The answer must be one JSON object. Markdown fences and
   surrounding prose are stripped; if the result is still invalid the model is
   asked once to repair its own answer.
-- **Schema validation.** An answer that does not match the expected schema
-  skips the stage and leaves a notice; it is never partially trusted.
+- **Schema validation.** An answer whose overall shape is wrong skips the stage
+  and leaves a notice. Inside a well-formed answer, individual findings with an
+  unknown category, a missing line or an invalid number are skipped and counted
+  in a notice; quoted numbers, percentages and lower-case severities are accepted.
 - **No fabrication.** When every provider fails, the stage is skipped and the
   notice explains why. Canned answers exist only behind `--mock`, which prints
   `mock` in the engines list.

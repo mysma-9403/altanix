@@ -44,6 +44,8 @@ mod models;
 mod mutation_engine;
 mod noise_filter;
 mod orchestrator;
+#[cfg(test)]
+mod orchestrator_llm_tests;
 mod paths;
 mod prompts;
 #[allow(dead_code)]
@@ -75,6 +77,8 @@ mod symbol_graph;
 mod taint_analysis;
 #[cfg(feature = "server")]
 mod tenant;
+#[cfg(test)]
+mod test_support;
 #[cfg(feature = "server")]
 mod try_scanner;
 #[cfg(feature = "server")]

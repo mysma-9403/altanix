@@ -919,6 +919,191 @@ mod tests {
         assert_eq!(report.event, "COMMENT");
     }
 
+    fn opts() -> PublishOptions<'static> {
+        PublishOptions {
+            language: "en",
+            min_confidence: 0.8,
+            request_changes_on: Some(Severity::High),
+            bot_mention: None,
+            include_tests: false,
+            dry_run: false,
+        }
+    }
+
+    fn route_defaults(
+        req: &crate::test_support::RecordedRequest,
+    ) -> Option<crate::test_support::MockResponse> {
+        use crate::test_support::MockResponse;
+        match (req.method.as_str(), req.path.as_str()) {
+            ("GET", p) if p.ends_with("/pulls/1/reviews") => Some(MockResponse::json(200, "[]")),
+            ("GET", p) if p.contains("/pulls/1/comments") => Some(MockResponse::json(200, "[]")),
+            _ => None,
+        }
+    }
+
+    #[tokio::test]
+    async fn publishes_one_review_with_inline_comments_and_marker() {
+        use crate::test_support::{MockResponse, MockServer};
+        let server = MockServer::with_responder(|req, _| {
+            route_defaults(req).unwrap_or_else(|| match (req.method.as_str(), req.path.as_str()) {
+                ("POST", p) if p.ends_with("/pulls/1/reviews") => MockResponse::json(
+                    200,
+                    r#"{"id": 1, "html_url": "https://github.com/o/r/pull/1#pullrequestreview-1"}"#,
+                ),
+                _ => MockResponse::json(404, "{}"),
+            })
+        })
+        .await;
+        let client = GitHubClient::with_api_base(Some("tok".into()), server.base_url.clone());
+        let report = client
+            .publish_review("o", "r", 1, &review(Severity::Critical), None, &opts())
+            .await
+            .unwrap();
+        assert!(report.posted);
+        assert_eq!(report.inline_comments, 1);
+        assert_eq!(report.event, "REQUEST_CHANGES");
+        assert_eq!(
+            report.review_url.as_deref(),
+            Some("https://github.com/o/r/pull/1#pullrequestreview-1")
+        );
+
+        let post = server
+            .requests()
+            .into_iter()
+            .find(|r| r.method == "POST")
+            .expect("review POST");
+        assert_eq!(post.header("authorization"), Some("Bearer tok"));
+        let body = post.json();
+        assert_eq!(body["event"], "REQUEST_CHANGES");
+        assert_eq!(body["comments"][0]["path"], "src/a.rs");
+        assert_eq!(body["comments"][0]["line"], 3);
+        assert_eq!(body["comments"][0]["side"], "RIGHT");
+        let inline = body["comments"][0]["body"].as_str().unwrap();
+        assert!(inline.contains(INLINE_MARKER) && inline.contains("```suggestion"));
+        assert!(body["body"].as_str().unwrap().contains(REVIEW_MARKER));
+    }
+
+    #[tokio::test]
+    async fn rejected_inline_placement_falls_back_to_a_folded_summary() {
+        use crate::test_support::{MockResponse, MockServer};
+        let server = MockServer::with_responder(|req, _| {
+            route_defaults(req).unwrap_or_else(|| {
+                let has_inline = req.json()["comments"].as_array().is_some_and(|c| !c.is_empty());
+                match (req.method.as_str(), req.path.as_str()) {
+                    ("POST", p) if p.ends_with("/pulls/1/reviews") && has_inline => MockResponse::json(
+                        422,
+                        r#"{"message":"Unprocessable Entity","errors":["Pull request review thread line must be part of the diff"]}"#,
+                    ),
+                    ("POST", p) if p.ends_with("/pulls/1/reviews") => MockResponse::json(200, r#"{"id": 2}"#),
+                    _ => MockResponse::json(404, "{}"),
+                }
+            })
+        })
+        .await;
+        let client = GitHubClient::with_api_base(Some("tok".into()), server.base_url.clone());
+        let report = client
+            .publish_review("o", "r", 1, &review(Severity::High), None, &opts())
+            .await
+            .unwrap();
+        assert!(report.posted);
+        assert_eq!(report.inline_comments, 0);
+        assert!(
+            report
+                .note
+                .as_deref()
+                .unwrap()
+                .contains("inline placement rejected")
+        );
+        let posts: Vec<_> = server
+            .requests()
+            .into_iter()
+            .filter(|r| r.method == "POST")
+            .collect();
+        assert_eq!(posts.len(), 2);
+        let folded = posts[1].json();
+        assert!(folded["comments"].as_array().unwrap().is_empty());
+        assert!(
+            folded["body"]
+                .as_str()
+                .unwrap()
+                .contains("inline placement rejected by GitHub")
+        );
+        assert!(
+            folded["body"]
+                .as_str()
+                .unwrap()
+                .contains("| `src/a.rs` | 3 |")
+        );
+    }
+
+    #[tokio::test]
+    async fn read_only_token_is_reported_not_fatal() {
+        use crate::test_support::{MockResponse, MockServer};
+        let server = MockServer::with_responder(|req, _| {
+            route_defaults(req).unwrap_or_else(|| {
+                MockResponse::json(
+                    403,
+                    r#"{"message":"Resource not accessible by integration"}"#,
+                )
+            })
+        })
+        .await;
+        let client = GitHubClient::with_api_base(Some("tok".into()), server.base_url.clone());
+        let report = client
+            .publish_review("o", "r", 1, &review(Severity::High), None, &opts())
+            .await
+            .unwrap();
+        assert!(!report.posted);
+        assert!(report.note.as_deref().unwrap().contains("write access"));
+    }
+
+    #[tokio::test]
+    async fn existing_review_is_updated_in_place_and_duplicates_skipped() {
+        use crate::test_support::{MockResponse, MockServer};
+        let server = MockServer::with_responder(|req, _| match (req.method.as_str(), req.path.as_str()) {
+            ("GET", p) if p.ends_with("/pulls/1/reviews") => MockResponse::json(
+                200,
+                r#"[{"id": 77, "user": {"login": "github-actions[bot]"}, "body": "<!-- altanix-review -->\n## old"}]"#,
+            ),
+            ("GET", p) if p.contains("/pulls/1/comments") => MockResponse::json(
+                200,
+                r#"[{"user": {"login": "github-actions[bot]"}, "path": "src/a.rs", "line": 3, "body": "<!-- altanix-inline -->\n### Title\nbody\n<sub>HIGH</sub>"}]"#,
+            ),
+            ("PUT", p) if p.ends_with("/pulls/1/reviews/77") => MockResponse::json(200, r#"{"id": 77}"#),
+            _ => MockResponse::json(500, r#"{"error":"unexpected call"}"#),
+        })
+        .await;
+        let client = GitHubClient::with_api_base(Some("tok".into()), server.base_url.clone());
+        let report = match client
+            .publish_review("o", "r", 1, &review(Severity::High), None, &opts())
+            .await
+        {
+            Ok(report) => report,
+            Err(e) => panic!(
+                "{e}; requests: {:?}",
+                server
+                    .requests()
+                    .iter()
+                    .map(|r| format!("{} {}", r.method, r.path))
+                    .collect::<Vec<_>>()
+            ),
+        };
+        assert!(report.posted);
+        assert!(report.updated_in_place);
+        assert_eq!(report.skipped_duplicates, 1);
+        assert_eq!(report.inline_comments, 0);
+        assert!(
+            server
+                .requests()
+                .iter()
+                .any(|r| r.method == "PUT" && r.path.ends_with("/reviews/77"))
+        );
+        assert!(
+            !server.requests().iter().any(|r| r.method == "POST"),
+            "nothing new to post"
+        );
+    }
+
     #[test]
     fn signature_ignores_marker_and_footer() {
         assert_eq!(

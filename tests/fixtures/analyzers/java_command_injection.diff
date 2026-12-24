@@ -1,0 +1,11 @@
+diff --git a/src/main/java/app/Tools.java b/src/main/java/app/Tools.java
+new file mode 100644
+--- /dev/null
++++ b/src/main/java/app/Tools.java
+@@ -0,0 +1,6 @@
++public class Tools {
++    public void ping(HttpServletRequest request) throws IOException {
++        String host = request.getParameter("host");
++        Runtime.getRuntime().exec("ping -c 1 " + host);
++    }
++}

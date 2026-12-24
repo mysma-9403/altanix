@@ -37,6 +37,15 @@ jobs:
         if: runner.os == 'Linux'
         run: cargo test --locked --features server
 
+  msrv:
+    name: Minimum supported Rust (1.85)
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v7
+      - uses: dtolnay/rust-toolchain@1.85
+      - uses: Swatinem/rust-cache@v2
+      - run: cargo check --locked --all-targets
+
   lint:
     name: Lint
     runs-on: ubuntu-latest

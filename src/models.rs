@@ -80,7 +80,7 @@ pub struct UnanchoredFinding {
     pub reason: String,
 }
 
-#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq, Hash)]
+#[derive(Debug, Clone, Serialize, PartialEq, Eq, Hash)]
 #[serde(rename_all = "SCREAMING_SNAKE_CASE")]
 pub enum CommentCategory {
     Security,
@@ -89,15 +89,57 @@ pub enum CommentCategory {
     Concurrency,
     LogicError,
     DataScaleRisk,
-    #[serde(alias = "I18N_MISSING", alias = "TRANSLATION")]
     I18n,
-    #[serde(alias = "REUSABILITY", alias = "DRY")]
     ComponentReuse,
-    #[serde(alias = "ARCHITECTURE", alias = "PATTERN")]
     ArchitecturePattern,
 }
 
+impl<'de> Deserialize<'de> for CommentCategory {
+    fn deserialize<D: serde::Deserializer<'de>>(deserializer: D) -> Result<Self, D::Error> {
+        let raw = String::deserialize(deserializer)?;
+        Self::parse_loose(&raw)
+            .ok_or_else(|| serde::de::Error::custom(format!("unknown finding category '{raw}'")))
+    }
+}
+
 impl CommentCategory {
+    /// Lenient parser for model output: case-insensitive and tolerant of synonyms
+    /// (`bug`, `Logic error`, `VULNERABILITY`, `race-condition`, ...).
+    pub fn parse_loose(value: &str) -> Option<Self> {
+        let v = value.trim().to_ascii_lowercase().replace(['-', ' '], "_");
+        let v = v.as_str();
+        if v.is_empty() {
+            return None;
+        }
+        let has = |needles: &[&str]| needles.iter().any(|n| v.contains(n));
+        if has(&[
+            "secur", "vuln", "inject", "owasp", "cwe", "xss", "ssrf", "auth",
+        ]) {
+            Some(CommentCategory::Security)
+        } else if has(&["concurr", "race", "deadlock", "thread", "async", "lock"]) {
+            Some(CommentCategory::Concurrency)
+        } else if has(&["scale", "n+1", "n_plus", "paginat", "unbounded"]) {
+            Some(CommentCategory::DataScaleRisk)
+        } else if has(&["i18n", "transl", "locali"]) {
+            Some(CommentCategory::I18n)
+        } else if v == "dry" || has(&["reus", "component", "duplic"]) {
+            Some(CommentCategory::ComponentReuse)
+        } else if has(&["arch", "layer", "pattern", "design", "structur"]) {
+            Some(CommentCategory::ArchitecturePattern)
+        } else if has(&["perf", "alloc", "latenc", "memory", "slow", "complexity"]) {
+            Some(CommentCategory::Performance)
+        } else if has(&["logic"]) {
+            Some(CommentCategory::LogicError)
+        } else if has(&[
+            "bug", "error", "defect", "correct", "crash", "panic", "reliab", "edge", "null",
+            "leak", "resource",
+        ]) {
+            Some(CommentCategory::Bug)
+        } else {
+            None
+        }
+    }
+
     pub fn as_str(&self) -> &'static str {
         match self {
             CommentCategory::Security => "SECURITY",
@@ -119,13 +161,21 @@ impl std::fmt::Display for CommentCategory {
     }
 }
 
-#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq, Hash)]
+#[derive(Debug, Clone, Serialize, PartialEq, Eq, Hash)]
 #[serde(rename_all = "SCREAMING_SNAKE_CASE")]
 pub enum Severity {
     Critical,
     High,
     Medium,
     Low,
+}
+
+impl<'de> Deserialize<'de> for Severity {
+    fn deserialize<D: serde::Deserializer<'de>>(deserializer: D) -> Result<Self, D::Error> {
+        let raw = String::deserialize(deserializer)?;
+        Self::parse_loose(&raw)
+            .ok_or_else(|| serde::de::Error::custom(format!("unknown severity '{raw}'")))
+    }
 }
 
 impl Severity {
@@ -154,11 +204,18 @@ impl Severity {
 
     /// Lenient parser for configuration values (`critical`, `HIGH`, `med`, ...).
     pub fn parse_loose(value: &str) -> Option<Severity> {
-        match value.trim().to_ascii_lowercase().as_str() {
-            "critical" | "crit" | "blocker" => Some(Severity::Critical),
-            "high" | "error" => Some(Severity::High),
-            "medium" | "med" | "moderate" | "warning" => Some(Severity::Medium),
-            "low" | "minor" | "info" | "note" => Some(Severity::Low),
+        let v = value.trim().to_ascii_lowercase();
+        match v.as_str() {
+            "critical" | "crit" | "blocker" | "p0" | "s0" => Some(Severity::Critical),
+            "high" | "error" | "major" | "severe" | "p1" | "s1" => Some(Severity::High),
+            "medium" | "med" | "moderate" | "warning" | "warn" | "p2" | "s2" => {
+                Some(Severity::Medium)
+            }
+            "low" | "minor" | "info" | "note" | "nit" | "p3" | "s3" => Some(Severity::Low),
+            _ if v.starts_with("crit") => Some(Severity::Critical),
+            _ if v.starts_with("high") => Some(Severity::High),
+            _ if v.starts_with("med") => Some(Severity::Medium),
+            _ if v.starts_with("low") => Some(Severity::Low),
             _ => None,
         }
     }
@@ -198,10 +255,13 @@ impl FindingSource {
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct InlineComment {
     pub file_path: String,
+    #[serde(deserialize_with = "lenient_usize")]
     pub start_line: usize,
+    #[serde(deserialize_with = "lenient_usize")]
     pub end_line: usize,
     pub category: CommentCategory,
     pub severity: Severity,
+    #[serde(deserialize_with = "lenient_confidence")]
     pub confidence_score: f64,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub cwe_id: Option<String>,
@@ -248,12 +308,23 @@ pub struct FileToReview {
     pub reason: String,
 }
 
-#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq, Default)]
+#[derive(Debug, Clone, Serialize, PartialEq, Eq, Default)]
 #[serde(rename_all = "SCREAMING_SNAKE_CASE")]
 pub enum TriagePriority {
     Critical,
     #[default]
     Standard,
+}
+
+impl<'de> Deserialize<'de> for TriagePriority {
+    fn deserialize<D: serde::Deserializer<'de>>(deserializer: D) -> Result<Self, D::Error> {
+        let raw = String::deserialize(deserializer)?;
+        Ok(if raw.trim().to_ascii_lowercase().starts_with("crit") {
+            TriagePriority::Critical
+        } else {
+            TriagePriority::Standard
+        })
+    }
 }
 
 /// Stage 3 (security audit) result.
@@ -267,7 +338,9 @@ pub struct SecurityAuditResult {
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct SecurityVulnerability {
     pub file_path: String,
+    #[serde(deserialize_with = "lenient_usize")]
     pub start_line: usize,
+    #[serde(deserialize_with = "lenient_usize")]
     pub end_line: usize,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub cwe_id: Option<String>,
@@ -276,6 +349,7 @@ pub struct SecurityVulnerability {
     #[serde(default)]
     pub owasp_category: String,
     pub severity: Severity,
+    #[serde(deserialize_with = "lenient_confidence")]
     pub confidence_score: f64,
     #[serde(default = "default_true")]
     pub is_reachable: bool,
@@ -306,15 +380,9 @@ pub struct DocsResult {
 pub struct DocstringItem {
     pub file_path: String,
     pub symbol_name: String,
+    #[serde(deserialize_with = "lenient_usize")]
     pub insert_before_line: usize,
     pub docstring_code: String,
-}
-
-/// Stage 5 (test generator) result.
-#[derive(Debug, Clone, Serialize, Deserialize, Default)]
-pub struct TestGeneratorResult {
-    #[serde(default)]
-    pub tests: Vec<GeneratedTest>,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -329,6 +397,92 @@ pub struct GeneratedTest {
     pub coverage_focus: String,
     #[serde(default)]
     pub description: String,
+}
+
+/// Accepts numbers or numeric strings; models occasionally quote numbers.
+fn lenient_usize<'de, D: serde::Deserializer<'de>>(deserializer: D) -> Result<usize, D::Error> {
+    #[derive(Deserialize)]
+    #[serde(untagged)]
+    enum Raw {
+        Int(i64),
+        Float(f64),
+        Str(String),
+        Null,
+    }
+    match Raw::deserialize(deserializer)? {
+        Raw::Int(n) => Ok(n.max(0) as usize),
+        Raw::Float(f) => Ok(f.max(0.0) as usize),
+        Raw::Str(s) => s
+            .trim()
+            .trim_start_matches('L')
+            .parse::<f64>()
+            .map(|f| f.max(0.0) as usize)
+            .map_err(|_| serde::de::Error::custom(format!("'{s}' is not a line number"))),
+        Raw::Null => Ok(0),
+    }
+}
+
+/// Accepts 0.0-1.0, percentages (85 or "85%") and numeric strings.
+fn lenient_confidence<'de, D: serde::Deserializer<'de>>(deserializer: D) -> Result<f64, D::Error> {
+    #[derive(Deserialize)]
+    #[serde(untagged)]
+    enum Raw {
+        Num(f64),
+        Str(String),
+        Null,
+    }
+    let value = match Raw::deserialize(deserializer)? {
+        Raw::Num(f) => f,
+        Raw::Str(s) => {
+            let t = s.trim().trim_end_matches('%');
+            t.trim()
+                .parse::<f64>()
+                .map_err(|_| serde::de::Error::custom(format!("'{s}' is not a confidence score")))?
+        }
+        Raw::Null => 0.0,
+    };
+    Ok(if value > 1.0 {
+        (value / 100.0).clamp(0.0, 1.0)
+    } else {
+        value.clamp(0.0, 1.0)
+    })
+}
+
+/// A list where invalid elements are counted and skipped instead of failing
+/// the whole stage. One malformed model finding must not hide the others.
+#[derive(Debug, Clone)]
+pub struct LenientVec<T> {
+    pub items: Vec<T>,
+    pub skipped: usize,
+}
+
+impl<T> Default for LenientVec<T> {
+    fn default() -> Self {
+        Self {
+            items: Vec::new(),
+            skipped: 0,
+        }
+    }
+}
+
+impl<T: Serialize> Serialize for LenientVec<T> {
+    fn serialize<S: serde::Serializer>(&self, serializer: S) -> Result<S::Ok, S::Error> {
+        self.items.serialize(serializer)
+    }
+}
+
+impl<'de, T: serde::de::DeserializeOwned> Deserialize<'de> for LenientVec<T> {
+    fn deserialize<D: serde::Deserializer<'de>>(deserializer: D) -> Result<Self, D::Error> {
+        let raw: Option<Vec<serde_json::Value>> = Option::deserialize(deserializer)?;
+        let mut out = LenientVec::default();
+        for value in raw.unwrap_or_default() {
+            match serde_json::from_value::<T>(value) {
+                Ok(item) => out.items.push(item),
+                Err(_) => out.skipped += 1,
+            }
+        }
+        Ok(out)
+    }
 }
 
 /// OSV.dev query for one package.
@@ -419,6 +573,37 @@ mod tests {
         assert_eq!(c.comment_body, "what");
         assert_eq!(c.suggested_code_replacement.as_deref(), Some("fix"));
         assert_eq!(c.source, FindingSource::Llm);
+    }
+
+    #[test]
+    fn model_output_is_parsed_leniently() {
+        let raw = r#"{"file_path":"a.rs","start_line":"12","end_line":12.0,"category":"logic error","severity":"Major",
+            "confidence_score":"85%","reasoning":"r","comment_markdown":"c"}"#;
+        let c: InlineComment = serde_json::from_str(raw).unwrap();
+        assert_eq!((c.start_line, c.end_line), (12, 12));
+        assert_eq!(c.category, CommentCategory::LogicError);
+        assert_eq!(c.severity, Severity::High);
+        assert!((c.confidence_score - 0.85).abs() < 1e-9);
+        assert_eq!(
+            CommentCategory::parse_loose("race-condition"),
+            Some(CommentCategory::Concurrency)
+        );
+        assert_eq!(
+            CommentCategory::parse_loose("VULNERABILITY"),
+            Some(CommentCategory::Security)
+        );
+        assert_eq!(CommentCategory::parse_loose("style"), None);
+        assert_eq!(
+            serde_json::to_string(&CommentCategory::DataScaleRisk).unwrap(),
+            "\"DATA_SCALE_RISK\""
+        );
+
+        let list: LenientVec<InlineComment> =
+            serde_json::from_str(&format!("[{raw}, {{\"file_path\":\"b.rs\"}}]")).unwrap();
+        assert_eq!(list.items.len(), 1);
+        assert_eq!(list.skipped, 1);
+        let p: TriagePriority = serde_json::from_str("\"critical\"").unwrap();
+        assert_eq!(p, TriagePriority::Critical);
     }
 
     #[test]

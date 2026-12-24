@@ -155,6 +155,13 @@ impl GitHubClient {
             .send()
             .await
             .context("request for the pull request diff failed")?;
+        if response.status().as_u16() == 406 {
+            // GitHub refuses to render the unified diff of very large pull requests
+            // (more than 300 files or roughly 20,000 changed lines).
+            return self
+                .fetch_pr_diff_from_files(owner, repo, pull_number)
+                .await;
+        }
         if !response.status().is_success() {
             anyhow::bail!(
                 "could not fetch the diff of PR #{pull_number}: HTTP {} (is GITHUB_TOKEN set and allowed to read this repository?)",
@@ -162,6 +169,51 @@ impl GitHubClient {
             );
         }
         Ok(response.text().await?)
+    }
+
+    /// Rebuilds a unified diff from the paginated files endpoint, which still
+    /// serves every file's patch (up to 3,000 files) when the diff endpoint
+    /// answers 406. Files without a patch (binary or too large) are listed as
+    /// binary so the review reports them as skipped instead of losing them.
+    async fn fetch_pr_diff_from_files(
+        &self,
+        owner: &str,
+        repo: &str,
+        pull_number: u64,
+    ) -> Result<String> {
+        const PER_PAGE: usize = 100;
+        const MAX_PAGES: usize = 30;
+        let mut diff = String::new();
+        for page in 1..=MAX_PAGES {
+            let url = format!(
+                "{}/repos/{owner}/{repo}/pulls/{pull_number}/files?per_page={PER_PAGE}&page={page}",
+                self.api_base
+            );
+            let response = self
+                .client
+                .get(&url)
+                .headers(self.headers())
+                .send()
+                .await
+                .context("request for the pull request files failed")?;
+            if !response.status().is_success() {
+                anyhow::bail!(
+                    "could not list the files of PR #{pull_number}: HTTP {}",
+                    response.status()
+                );
+            }
+            let files: Vec<serde_json::Value> = response
+                .json()
+                .await
+                .context("the pull request files response is not JSON")?;
+            for file in &files {
+                diff.push_str(&synthesize_file_diff(file));
+            }
+            if files.len() < PER_PAGE {
+                break;
+            }
+        }
+        Ok(diff)
     }
 
     /// `(head_sha, base_ref)` of a pull request.
@@ -830,6 +882,44 @@ fn first_line(body: &str) -> String {
         .to_string()
 }
 
+/// One file of the pull request files API as a `git diff` section.
+fn synthesize_file_diff(file: &serde_json::Value) -> String {
+    let new_path = file["filename"].as_str().unwrap_or_default();
+    let status = file["status"].as_str().unwrap_or("modified");
+    let old_path = file["previous_filename"].as_str().unwrap_or(new_path);
+    let mut out = format!("diff --git a/{old_path} b/{new_path}\n");
+    match status {
+        "added" => out.push_str("new file mode 100644\n"),
+        "removed" => out.push_str("deleted file mode 100644\n"),
+        "renamed" => out.push_str(&format!("rename from {old_path}\nrename to {new_path}\n")),
+        _ => {}
+    }
+    match file["patch"].as_str().filter(|p| !p.trim().is_empty()) {
+        Some(patch) => {
+            let old_header = if status == "added" {
+                "/dev/null".to_string()
+            } else {
+                format!("a/{old_path}")
+            };
+            let new_header = if status == "removed" {
+                "/dev/null".to_string()
+            } else {
+                format!("b/{new_path}")
+            };
+            out.push_str(&format!("--- {old_header}\n+++ {new_header}\n"));
+            out.push_str(patch);
+            if !patch.ends_with('\n') {
+                out.push('\n');
+            }
+        }
+        None if status == "renamed" => {}
+        None => out.push_str(&format!(
+            "Binary files a/{old_path} and b/{new_path} differ\n"
+        )),
+    }
+    out
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -1096,5 +1186,66 @@ mod tests {
             "### Title"
         );
         assert_eq!(signature("<sub>only footer</sub>"), "");
+    }
+
+    #[tokio::test]
+    async fn oversized_pull_request_diff_is_rebuilt_from_the_files_api() {
+        use crate::diff_parser::DiffParser;
+        use crate::test_support::{MockResponse, MockServer};
+
+        let server = MockServer::with_responder(|req, _| {
+            if req.path == "/repos/o/r/pulls/5" {
+                assert_eq!(req.header("accept"), Some("application/vnd.github.v3.diff"));
+                return MockResponse::json(
+                    406,
+                    r#"{"message":"Sorry, the diff exceeded the maximum number of files (300)."}"#,
+                );
+            }
+            if req.path.starts_with("/repos/o/r/pulls/5/files?per_page=100&page=1") {
+                return MockResponse::json(
+                    200,
+                    serde_json::json!([
+                        {"filename": "src/a.rs", "status": "modified",
+                         "patch": "@@ -1,2 +1,3 @@\n fn main() {\n+    let x = 1;\n }"},
+                        {"filename": "docs/new.md", "status": "added",
+                         "patch": "@@ -0,0 +1 @@\n+# New"},
+                        {"filename": "assets/logo.png", "status": "modified"},
+                        {"filename": "src/new_name.rs", "previous_filename": "src/old_name.rs", "status": "renamed"},
+                        {"filename": "src/gone.rs", "status": "removed",
+                         "patch": "@@ -1 +0,0 @@\n-old"}
+                    ])
+                    .to_string(),
+                );
+            }
+            panic!("unexpected request {} {}", req.method, req.path);
+        })
+        .await;
+
+        let client = GitHubClient::with_api_base(Some("t".into()), server.base_url.clone());
+        let diff = client.fetch_pr_diff("o", "r", 5).await.unwrap();
+        let files = DiffParser::parse(&diff);
+        let paths: Vec<&str> = files.iter().map(|f| f.new_path.as_str()).collect();
+        assert_eq!(
+            paths,
+            vec![
+                "src/a.rs",
+                "docs/new.md",
+                "assets/logo.png",
+                "src/new_name.rs",
+                "src/gone.rs"
+            ],
+            "{diff}"
+        );
+        assert_eq!(files[0].added_lines(), 1);
+        assert!(files[1].is_new);
+        assert_eq!(files[1].added_lines(), 1);
+        assert!(diff.contains("Binary files a/assets/logo.png and b/assets/logo.png differ"));
+        assert_eq!(files[3].old_path, "src/old_name.rs");
+        assert!(files[4].is_deleted);
+        assert_eq!(
+            server.request_count(),
+            2,
+            "one diff attempt, one files page"
+        );
     }
 }

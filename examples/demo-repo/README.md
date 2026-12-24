@@ -9,6 +9,7 @@ sources in `src/` and `migrations/`. It exercises several analyzers at once:
 | `src/event_bus.rs` | an unbounded channel is introduced | hot-path radar (summary alert) |
 | `src/domain/order.rs` | domain code imports the Postgres infrastructure layer | architecture contracts (`contract`) |
 | `migrations/20261119_orders_status.sql` | `ADD COLUMN ... NOT NULL` without a default | hot-path radar, LLM review when a model is configured |
+| `src/user_lookup.rs` | a query parameter is interpolated into SQL text | taint analysis (`static`) |
 
 Run it without any API key:
 

@@ -19,6 +19,8 @@ mod ci_output;
 mod compliance;
 mod config;
 mod conventions_guard;
+#[cfg(test)]
+mod corpus_tests;
 mod cve_sentinel;
 #[allow(dead_code)]
 // library-like module; parts are used only by the `server` feature or by embedders

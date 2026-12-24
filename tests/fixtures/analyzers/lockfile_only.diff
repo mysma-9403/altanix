@@ -1,0 +1,8 @@
+diff --git a/Cargo.lock b/Cargo.lock
+--- a/Cargo.lock
++++ b/Cargo.lock
+@@ -10,3 +10,4 @@
+ [[package]]
++name = "left-pad"
++version = "1.0.0"
+ source = "registry"

@@ -1,0 +1,11 @@
+diff --git a/internal/http/users.go b/internal/http/users.go
+new file mode 100644
+--- /dev/null
++++ b/internal/http/users.go
+@@ -0,0 +1,6 @@
++func GetUser(c *gin.Context, db *sql.DB) {
++	id := c.Query("id")
++	rows, err := db.Query(fmt.Sprintf("SELECT * FROM users WHERE id = %s", id))
++	_ = err
++	_ = rows
++}

@@ -1,0 +1,13 @@
+diff --git a/src/worker.rs b/src/worker.rs
+new file mode 100644
+--- /dev/null
++++ b/src/worker.rs
+@@ -0,0 +1,8 @@
++pub async fn tick(&self) {
++    self.counter.lock().unwrap().push(1);
++    {
++        let g = self.state.lock().unwrap();
++        g.touch();
++    }
++    refresh().await;
++}

@@ -1,0 +1,10 @@
+diff --git a/server/handler.js b/server/handler.js
+new file mode 100644
+--- /dev/null
++++ b/server/handler.js
+@@ -0,0 +1,5 @@
++module.exports = function calculate(req, res) {
++  const expr = req.body.expression;
++  const result = eval(expr);
++  res.json({ result });
++};

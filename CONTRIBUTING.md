@@ -37,6 +37,14 @@ Add `--mock` to exercise the LLM stages with canned answers, or export
 | GitHub Action | `action.yml`, `action/install.sh` |
 | Self-hosted bot (feature `server`) | `src/server.rs`, `src/tenant.rs`, `src/queue.rs`, `src/landing.rs` |
 
+## Reporting a wrong finding (the most useful contribution)
+
+Add a case to the analyzer corpus in `tests/fixtures/analyzers/`: a small
+unified diff (`<name>.diff`) and the expectation (`<name>.expected.json`) with
+`must` findings, `must_not` categories and optionally `skipped_files`. Run
+`cargo test corpus`. A failing case with a clear diff is a perfect bug report;
+a passing case documents behaviour we promise to keep.
+
 ## Adding or tuning an analyzer
 
 1. Keep it deterministic and explainable: every finding needs a line, a short

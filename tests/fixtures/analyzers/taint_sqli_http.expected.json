@@ -1,0 +1,1 @@
+{"must":[{"category":"SECURITY","file":"src/api.rs","line":6,"cwe":"CWE-89","source":"static"}]}

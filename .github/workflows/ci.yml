@@ -57,6 +57,14 @@ jobs:
           bash -n action/install.sh
           bash -n install.sh
           bash -n scripts/update-packaging.sh
+      - name: Workflow and action YAML
+        run: |
+          python3 - <<'PY'
+          import glob, yaml
+          for f in glob.glob('.github/workflows/*.yml') + ['action.yml', '.github/dependabot.yml']:
+              yaml.safe_load(open(f))
+              print('ok', f)
+          PY
 
   smoke:
     name: Smoke test the CLI and the action

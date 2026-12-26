@@ -63,6 +63,9 @@ llm:
   # api_key_env: LLM_API_KEY             # name of the env var that holds the key
   # timeout_secs: 90
 
+# Known findings accepted when Altanix was adopted; write it with `altanix scan --update-baseline`.
+# baseline: .altanix-baseline.json
+
 stages:
   triage: true
   review: true
@@ -123,6 +126,8 @@ pub struct FileConfig {
     pub stages: StagesConfig,
     pub max_diff_chars: Option<usize>,
     pub max_comments: Option<usize>,
+    /// Baseline file with known findings, relative to the repository root.
+    pub baseline: Option<String>,
 }
 
 #[derive(Debug, Clone, Default, Deserialize, PartialEq)]
@@ -197,6 +202,7 @@ const KNOWN_KEYS: &[(&str, &[&str])] = &[
     ),
     ("max_diff_chars", &[]),
     ("max_comments", &[]),
+    ("baseline", &[]),
 ];
 
 fn edit_distance(a: &str, b: &str) -> usize {

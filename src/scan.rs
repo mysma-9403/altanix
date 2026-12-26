@@ -68,6 +68,8 @@ pub struct ScanRequest {
     pub prompts_dir: Option<PathBuf>,
     pub ignore: Vec<String>,
     pub rules: Vec<String>,
+    pub baseline: Option<PathBuf>,
+    pub update_baseline: bool,
     pub max_diff_chars: Option<usize>,
     pub max_comments: Option<usize>,
     pub no_docs: bool,
@@ -105,6 +107,8 @@ impl ScanRequest {
             prompts_dir: None,
             ignore: Vec::new(),
             rules: Vec::new(),
+            baseline: None,
+            update_baseline: false,
             max_diff_chars: None,
             max_comments: None,
             no_docs: false,
@@ -153,6 +157,8 @@ pub struct Resolved {
     pub max_diff_chars: usize,
     pub max_comments: Option<usize>,
     pub llm: LlmSettings,
+    /// Baseline file to honour (CLI, `ALTANIX_BASELINE`, config, or the default file when it exists).
+    pub baseline_path: Option<PathBuf>,
 }
 
 fn env_non_empty(name: &str) -> Option<String> {
@@ -332,6 +338,15 @@ pub fn resolve(req: &ScanRequest, file: &FileConfig) -> Result<Resolved> {
             .or(file.max_diff_chars)
             .unwrap_or(DEFAULT_MAX_DIFF_CHARS),
         max_comments: req.max_comments.or(file.max_comments),
+        baseline_path: req
+            .baseline
+            .clone()
+            .or_else(|| env_non_empty("ALTANIX_BASELINE").map(PathBuf::from))
+            .or_else(|| file.baseline.as_ref().map(|b| req.cwd.join(b)))
+            .or_else(|| {
+                let default = req.cwd.join(crate::suppressions::DEFAULT_BASELINE_FILE);
+                default.is_file().then_some(default)
+            }),
         llm: LlmSettings {
             providers,
             timeout,
@@ -773,6 +788,19 @@ pub async fn run_scan(req: ScanRequest) -> Result<ScanOutcome> {
             crate::repo_memory::RepoMemoryStore::new(Some(crate::paths::repo_memory_file())),
         ));
 
+        let baseline = match (&resolved.baseline_path, req.update_baseline) {
+            (_, true) => None,
+            (Some(path), false) if path.is_file() => {
+                let b = crate::suppressions::Baseline::load(path)?;
+                info!(path = %path.display(), findings = b.len(), "baseline loaded");
+                Some(b)
+            }
+            (Some(path), false) => {
+                warn!(path = %path.display(), "baseline file not found; nothing is suppressed");
+                None
+            }
+            (None, false) => None,
+        };
         let mut opts = PipelineOptions::new(&resolved.language, resolved.min_confidence);
         opts.repo_context = Some(&repo_ctx);
         opts.pull_number = req.pr.unwrap_or(0);
@@ -786,6 +814,7 @@ pub async fn run_scan(req: ScanRequest) -> Result<ScanOutcome> {
         opts.stages = resolved.stages;
         opts.max_diff_chars = resolved.max_diff_chars;
         opts.max_comments = resolved.max_comments;
+        opts.baseline = baseline.as_ref();
 
         // Boxed: the pipeline future is large and must not live on a small stack.
         Box::pin(orchestrator.run(&raw_diff, &opts)).await?
@@ -819,7 +848,18 @@ pub async fn run_scan(req: ScanRequest) -> Result<ScanOutcome> {
 
     // Publication.
     let mut published = None;
-    if req.publish {
+    let mut baseline_written: Option<(PathBuf, usize)> = None;
+    if req.update_baseline {
+        let path = resolved
+            .baseline_path
+            .clone()
+            .unwrap_or_else(|| req.cwd.join(crate::suppressions::DEFAULT_BASELINE_FILE));
+        let n = crate::suppressions::Baseline::save(&path, &review.inline_comments)?;
+        info!(path = %path.display(), findings = n, "baseline written");
+        baseline_written = Some((path, n));
+    }
+
+    if req.publish && !req.update_baseline {
         match (&req.repo, req.pr) {
             (Some(repo), Some(pr)) => {
                 let (owner, name) = split_repo(repo)?;
@@ -976,11 +1016,24 @@ pub async fn run_scan(req: ScanRequest) -> Result<ScanOutcome> {
         open_in_browser(path);
     }
 
-    let failing_findings = resolved
-        .fail_on
-        .as_ref()
-        .map(|t| review.count_at_least(t))
-        .unwrap_or(0);
+    if let Some((path, n)) = &baseline_written
+        && !req.quiet
+        && req.format == OutputFormat::Text
+    {
+        println!(
+            "📌 Baseline written: {} ({n} finding(s)). Future scans will not report them; the gate is not applied to this run.",
+            path.display()
+        );
+    }
+    let failing_findings = if req.update_baseline {
+        0
+    } else {
+        resolved
+            .fail_on
+            .as_ref()
+            .map(|t| review.count_at_least(t))
+            .unwrap_or(0)
+    };
     if failing_findings > 0
         && let Some(threshold) = &resolved.fail_on
     {

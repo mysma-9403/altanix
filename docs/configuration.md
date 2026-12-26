@@ -33,6 +33,7 @@ are ignored but reported as warnings, with a hint when a known key is close
 | `stages.triage` … `stages.verify` | booleans | all `true` | `--no-docs`, `--no-tests`, `--no-verify` | Enable or disable individual LLM stages. `verify` is the second pass that withdraws model findings the diff does not support. |
 | `max_diff_chars` | integer | `160000` | `--max-diff-chars`, `ALTANIX_MAX_DIFF_CHARS` | Character budget for the decorated diff sent to the model. Larger diffs are trimmed by priority (source files first) and the omitted files are listed in the review. |
 | `max_comments` | integer | unlimited | `--max-comments` | Cap on inline comments; the rest stays in the JSON and SARIF reports and a notice says how many were held back. |
+| `baseline` | path | `.altanix-baseline.json` when present | `--baseline`, `ALTANIX_BASELINE`; `--update-baseline` writes it | Known findings that are not reported again (see below). |
 
 ## Other environment variables
 
@@ -58,6 +59,24 @@ are ignored but reported as warnings, with a hint when a known key is close
 
 Outside a git repository only `--diff-file` works; the other modes exit with
 code 2 and say so.
+
+## Suppressing findings on purpose
+
+Two mechanisms, both reported in the review's notices so nothing disappears
+silently:
+
+- **Inline markers** in the changed code, in any comment syntax:
+  `// altanix-ignore` silences every finding on that line,
+  `// altanix-ignore: CWE-89, SECURITY` only the listed CWE ids or categories,
+  `// altanix-ignore-next-line -- reason` the following line, with a justification
+  that is shown in the logs.
+- **A baseline file** for adopting Altanix in an existing repository:
+  `altanix scan --update-baseline` writes the current findings to
+  `.altanix-baseline.json` (or `--baseline FILE`, `ALTANIX_BASELINE`,
+  `baseline:` in `.altanix.yml`) and exits 0; later scans pick the default file
+  up automatically and skip findings whose signature (path, category, CWE and
+  headline without line numbers) is listed. Commit the file next to
+  `.altanix.yml`.
 
 ## Project rules in practice
 

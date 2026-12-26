@@ -77,6 +77,7 @@ mod suggestion_validator;
 // Runner-side syntax check of code suggestions; wired into the scan step.
 mod suggestion_verifier;
 mod summary;
+mod suppressions;
 mod symbol_graph;
 #[allow(dead_code)]
 // stage 1 of the parser migration: the analyzers start calling it in the next step
@@ -190,6 +191,14 @@ struct ReviewArgs {
     #[arg(long = "ignore", value_name = "GLOB")]
     ignore: Vec<String>,
 
+    /// Baseline of known findings that are not reported again (default: .altanix-baseline.json when present)
+    #[arg(long, value_name = "FILE")]
+    baseline: Option<std::path::PathBuf>,
+
+    /// Write this run's findings to the baseline file and exit 0 (adopt Altanix in an existing repository)
+    #[arg(long)]
+    update_baseline: bool,
+
     /// Additional project rule (repeatable), e.g. --rule "never suggest Box<dyn Read>"
     #[arg(long = "rule", value_name = "RULE")]
     rules: Vec<String>,
@@ -270,6 +279,8 @@ impl ReviewArgs {
         });
         req.request_changes_on = non_empty(self.request_changes_on.clone());
         req.ignore = self.ignore.clone();
+        req.baseline = self.baseline.clone();
+        req.update_baseline = self.update_baseline;
         req.rules = self.rules.clone();
         req.max_diff_chars = self.max_diff_chars;
         req.max_comments = self.max_comments;

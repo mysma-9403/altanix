@@ -7,6 +7,10 @@ All notable changes to this project are documented here. The format follows
 ## [Unreleased]
 
 ### Added
+- Inline suppressions (`altanix-ignore`, `altanix-ignore: CWE-89, SECURITY`,
+  `altanix-ignore-next-line -- reason`) and a baseline file (`--update-baseline`,
+  `--baseline`, `baseline:` in `.altanix.yml`) for adopting Altanix in existing repositories;
+  suppressed counts appear in the notices.
 - Opt-in `ast` cargo feature with tree-sitter grammars for 13 languages (`syntax` module:
   syntax errors and function spans), the first step of replacing the regex heuristics.
 - Verification pass: after review and security, the model re-reads each of its own

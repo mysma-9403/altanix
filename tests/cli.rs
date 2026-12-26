@@ -414,3 +414,69 @@ fn scan_in_a_repository_without_commits_reviews_staged_files() {
         );
     }
 }
+
+#[test]
+fn baseline_records_known_findings_and_silences_them_afterwards() {
+    let dir = tempfile::tempdir().unwrap();
+    let diff = write_demo_diff(dir.path());
+    let run = |extra: &[&str]| {
+        let output = altanix(dir.path())
+            .args([
+                "scan",
+                "--diff-file",
+                diff.to_str().unwrap(),
+                "--llm-provider",
+                "none",
+                "--no-publish",
+                "--json",
+                "--fail-on",
+                "low",
+            ])
+            .args(extra)
+            .assert()
+            .get_output()
+            .clone();
+        let review: serde_json::Value = serde_json::from_slice(&output.stdout)
+            .unwrap_or_else(|e| panic!("{e}: {}", String::from_utf8_lossy(&output.stdout)));
+        (output.status.code(), review)
+    };
+
+    let (code, review) = run(&[]);
+    assert_eq!(code, Some(1), "the demo diff fails a low gate");
+    let findings = review["inline_comments"].as_array().unwrap().len();
+    assert!(findings > 0);
+
+    let (code, _) = run(&["--update-baseline"]);
+    assert_eq!(code, Some(0), "writing the baseline never fails the gate");
+    let baseline_path = dir.path().join(".altanix-baseline.json");
+    let baseline: serde_json::Value =
+        serde_json::from_str(&std::fs::read_to_string(&baseline_path).unwrap()).unwrap();
+    assert_eq!(baseline["version"], 1);
+    assert_eq!(baseline["findings"].as_array().unwrap().len(), findings);
+
+    // The default baseline file is picked up automatically.
+    let (code, review) = run(&[]);
+    assert_eq!(code, Some(0), "{review}");
+    assert!(review["inline_comments"].as_array().unwrap().is_empty());
+    assert!(
+        review["pr_summary"]["notices"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .any(|n| n.as_str().unwrap().contains("were not reported again")),
+        "{review}"
+    );
+
+    // An explicit, different baseline brings the findings back.
+    std::fs::write(
+        dir.path().join("empty.json"),
+        r#"{"version":1,"findings":[]}"#,
+    )
+    .unwrap();
+    let (code, review) = run(&["--baseline", "empty.json"]);
+    assert_eq!(code, Some(1));
+    assert_eq!(
+        review["inline_comments"].as_array().unwrap().len(),
+        findings
+    );
+}

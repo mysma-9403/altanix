@@ -246,6 +246,8 @@ pub struct PipelineOptions<'a> {
     pub stages: StageToggles,
     pub max_diff_chars: usize,
     pub max_comments: Option<usize>,
+    /// Known findings that are not reported again.
+    pub baseline: Option<&'a crate::suppressions::Baseline>,
 }
 
 impl<'a> PipelineOptions<'a> {
@@ -263,6 +265,7 @@ impl<'a> PipelineOptions<'a> {
             stages: StageToggles::default(),
             max_diff_chars: DEFAULT_MAX_DIFF_CHARS,
             max_comments: None,
+            baseline: None,
         }
     }
 }
@@ -1466,6 +1469,42 @@ impl ReviewOrchestrator {
                     first_line(&c.comment_body),
                 ))
             });
+        }
+
+        // 9b. Deliberate suppressions: inline `altanix-ignore` markers and the baseline.
+        {
+            let diff_text = crate::suppressions::DiffText::build(&files);
+            let mut by_marker = 0usize;
+            let mut by_baseline = 0usize;
+            inline_comments.retain(|c| {
+                if let Some(reason) = diff_text.suppression(c) {
+                    info!(file = %c.file_path, line = c.end_line, %reason, "finding suppressed by an inline marker");
+                    by_marker += 1;
+                    return false;
+                }
+                if let Some(baseline) = opts.baseline
+                    && baseline.contains(c)
+                {
+                    by_baseline += 1;
+                    return false;
+                }
+                true
+            });
+            if by_marker > 0 {
+                notices.push(format!(
+                    "{by_marker} finding(s) suppressed by `altanix-ignore` comments in the changed code."
+                ));
+            }
+            if by_baseline > 0 {
+                let path = opts
+                    .baseline
+                    .and_then(|b| b.path.as_ref())
+                    .map(|p| p.display().to_string())
+                    .unwrap_or_else(|| "baseline".to_string());
+                notices.push(format!(
+                    "{by_baseline} known finding(s) listed in {path} were not reported again."
+                ));
+            }
         }
         inline_comments.sort_by(|a, b| {
             b.severity.rank().cmp(&a.severity.rank()).then(

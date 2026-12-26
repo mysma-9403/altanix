@@ -258,6 +258,17 @@ pub struct PipelineOptions<'a> {
     pub max_comments: Option<usize>,
     /// Known findings that are not reported again.
     pub baseline: Option<&'a crate::suppressions::Baseline>,
+    /// Restricts the model stages to the files changed since an earlier review.
+    pub incremental: Option<&'a IncrementalScope>,
+}
+
+/// Files that changed since the commit an earlier review looked at.
+#[derive(Debug, Clone, Default)]
+pub struct IncrementalScope {
+    /// Commit of the earlier review.
+    pub since: String,
+    /// New and old paths touched since then.
+    pub changed_files: std::collections::HashSet<String>,
 }
 
 impl<'a> PipelineOptions<'a> {
@@ -276,6 +287,7 @@ impl<'a> PipelineOptions<'a> {
             max_diff_chars: DEFAULT_MAX_DIFF_CHARS,
             max_comments: None,
             baseline: None,
+            incremental: None,
         }
     }
 }
@@ -826,7 +838,37 @@ impl ReviewOrchestrator {
         let budget = DiffBudget {
             max_chars: opts.max_diff_chars.max(10_000),
         };
-        let budgeted = review_filters::apply_budget(&files, &budget);
+        // Incremental re-review: the model only sees files changed since the last review;
+        // the deterministic analyzers below still cover every file.
+        let files_for_model: Vec<FileDiff>;
+        let model_files: &[FileDiff] = match opts.incremental {
+            Some(scope) => {
+                files_for_model = files
+                    .iter()
+                    .filter(|f| {
+                        scope.changed_files.contains(&f.new_path)
+                            || scope.changed_files.contains(&f.old_path)
+                    })
+                    .cloned()
+                    .collect();
+                let since: String = scope.since.chars().take(7).collect();
+                if files_for_model.is_empty() {
+                    notices.push(format!(
+                        "Incremental review: no reviewable file changed since the previous review ({since}); the model stages were skipped and the earlier findings stand."
+                    ));
+                } else if files_for_model.len() < files.len() {
+                    notices.push(format!(
+                        "Incremental review: {} of {} file(s) changed since the previous review ({since}) were sent to the model; the deterministic analyzers still covered every file.",
+                        files_for_model.len(),
+                        files.len()
+                    ));
+                }
+                &files_for_model
+            }
+            None => &files,
+        };
+        let model_scope_empty = model_files.is_empty() && !files.is_empty();
+        let budgeted = review_filters::apply_budget(model_files, &budget);
         if budgeted.truncated {
             let omitted: Vec<String> = budgeted
                 .omitted
@@ -880,7 +922,7 @@ impl ReviewOrchestrator {
             model_override: opts.model_override,
             api_key_override: opts.api_key_override,
         };
-        let llm_available = self.llm.has_model();
+        let llm_available = self.llm.has_model() && !model_scope_empty;
         if !llm_available {
             notices.push(if is_polish(language) {
                 "Analiza AI pominięta: nie skonfigurowano modelu (ustaw GEMINI_API_KEY lub LLM_BASE_URL). Wyniki pochodzą wyłącznie z deterministycznych analizatorów.".to_string()

@@ -867,3 +867,64 @@ async fn identical_prompts_are_served_from_the_disk_cache_across_runs() {
         .unwrap();
     assert!(server.request_count() > 6);
 }
+
+#[tokio::test]
+async fn incremental_scope_sends_only_the_changed_files_to_the_model() {
+    let server =
+        MockServer::with_responder(|req, _| openai_answer(canned(stage_of(&openai_prompt(req)))))
+            .await;
+    let two_files = format!(
+        "{DIFF}diff --git a/src/other.rs b/src/other.rs\n--- a/src/other.rs\n+++ b/src/other.rs\n@@ -1,2 +1,3 @@\n fn other() {{\n+    let y = 2;\n }}\n"
+    );
+    let scope = crate::orchestrator::IncrementalScope {
+        since: "1234567abcdef".to_string(),
+        changed_files: ["src/other.rs".to_string()].into_iter().collect(),
+    };
+    let mut opts = crate::orchestrator::PipelineOptions::new("en", 0.80);
+    opts.incremental = Some(&scope);
+    let output = orchestrator(settings(&server, "test-model"))
+        .run(&two_files, &opts)
+        .await
+        .unwrap();
+    assert!(server.request_count() >= 1);
+    for req in server.requests() {
+        let prompt = openai_prompt(&req);
+        assert!(prompt.contains("=== File: src/other.rs ==="), "{prompt}");
+        assert!(
+            !prompt.contains("=== File: src/api.rs ==="),
+            "unchanged file must not reach the model"
+        );
+    }
+    assert!(
+        output
+            .pr_summary
+            .notices
+            .iter()
+            .any(|n| n.contains("Incremental review: 1 of 2 file(s)")),
+        "{:?}",
+        output.pr_summary.notices
+    );
+
+    // Nothing reviewable changed since the last review: the model is not called at all.
+    let empty = crate::orchestrator::IncrementalScope {
+        since: "1234567abcdef".to_string(),
+        changed_files: ["docs/readme.md".to_string()].into_iter().collect(),
+    };
+    let before = server.request_count();
+    let mut opts = crate::orchestrator::PipelineOptions::new("en", 0.80);
+    opts.incremental = Some(&empty);
+    let output = orchestrator(settings(&server, "test-model"))
+        .run(&two_files, &opts)
+        .await
+        .unwrap();
+    assert_eq!(server.request_count(), before, "no model calls");
+    assert!(
+        output
+            .pr_summary
+            .notices
+            .iter()
+            .any(|n| n.contains("model stages were skipped")),
+        "{:?}",
+        output.pr_summary.notices
+    );
+}

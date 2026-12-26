@@ -228,6 +228,10 @@ struct ReviewArgs {
     #[arg(long)]
     no_cache: bool,
 
+    /// Review the whole pull request even when an earlier Altanix review exists (default: only files changed since it go to the model)
+    #[arg(long)]
+    no_incremental: bool,
+
     /// JSON report path
     #[arg(
         short,
@@ -293,6 +297,7 @@ impl ReviewArgs {
         req.no_tests = self.no_tests;
         req.no_verify = self.no_verify;
         req.no_cache = self.no_cache;
+        req.no_incremental = self.no_incremental;
         req.output_json = self.output.clone();
         req.output_html = if self.no_html {
             None
@@ -831,6 +836,8 @@ async fn run() -> Result<ExitCode> {
                         bot_mention: None,
                         footer: true,
                         include_tests: false,
+                        head_sha: None,
+                        resolved_since_last: Vec::new(),
                     },
                 );
                 gl.post_mr_note(&project_id, mr, &note).await?;

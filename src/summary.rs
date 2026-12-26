@@ -22,11 +22,29 @@ pub struct SummaryOptions<'a> {
     pub footer: bool,
     /// Include generated tests (they can be long).
     pub include_tests: bool,
+    /// Commit the review was produced for; embedded as a hidden marker so the
+    /// next run can review only what changed since.
+    pub head_sha: Option<&'a str>,
+    /// `(path, line)` of earlier inline comments whose finding is gone.
+    pub resolved_since_last: Vec<(String, usize)>,
+}
+
+/// Hidden marker carrying the reviewed commit: `<!-- altanix-head: <sha> -->`.
+pub const HEAD_MARKER_PREFIX: &str = "<!-- altanix-head: ";
+
+/// The commit recorded in an earlier review body, if any.
+pub fn head_from_body(body: &str) -> Option<String> {
+    let start = body.find(HEAD_MARKER_PREFIX)? + HEAD_MARKER_PREFIX.len();
+    let rest = &body[start..];
+    let end = rest.find("-->")?;
+    let sha = rest[..end].trim();
+    (sha.len() >= 7 && sha.chars().all(|c| c.is_ascii_hexdigit())).then(|| sha.to_string())
 }
 
 struct Strings {
     title: &'static str,
     refreshed: &'static str,
+    resolved: &'static str,
     key_changes: &'static str,
     modifications: &'static str,
     risk: &'static str,
@@ -56,6 +74,7 @@ fn strings(language: &str) -> Strings {
         Strings {
             title: "## 🪶 Altanix Code Review",
             refreshed: "🔄 **Zaktualizowano po nowym commicie (rewizja #{n}).**",
+            resolved: "✅ **Resolved since the previous review ({n}):**",
             key_changes: "### ✨ Co wprowadza",
             modifications: "### 🔄 Co zmienia / poprawia",
             risk: "Ocena ryzyka",
@@ -83,6 +102,7 @@ fn strings(language: &str) -> Strings {
         Strings {
             title: "## 🪶 Altanix Code Review",
             refreshed: "🔄 **Nach neuem Commit aktualisiert (Revision #{n}).**",
+            resolved: "✅ **Seit der vorherigen Überprüfung behoben ({n}):**",
             key_changes: "### ✨ Wichtigste Änderungen",
             modifications: "### 🔄 Modifikationen & Fehlerbehebungen",
             risk: "Risikobewertung",
@@ -110,6 +130,7 @@ fn strings(language: &str) -> Strings {
         Strings {
             title: "## 🪶 Altanix Code Review",
             refreshed: "🔄 **Refreshed after a new commit (revision #{n}).**",
+            resolved: "✅ **Resolved since the previous review ({n}):**",
             key_changes: "### ✨ Key changes",
             modifications: "### 🔄 Modifications & fixes",
             risk: "Risk score",
@@ -190,12 +211,29 @@ pub fn render_review_markdown(
     let mut md = String::new();
     md.push_str(REVIEW_MARKER);
     md.push('\n');
+    if let Some(sha) = opts
+        .head_sha
+        .filter(|sha| !sha.is_empty() && *sha != "HEAD")
+    {
+        md.push_str(&format!("{HEAD_MARKER_PREFIX}{sha} -->\n"));
+    }
     md.push_str(s.title);
     md.push_str("\n\n");
 
     if opts.revision > 1 {
         md.push_str(&s.refreshed.replace("{n}", &opts.revision.to_string()));
         md.push_str("\n\n");
+    }
+    if !opts.resolved_since_last.is_empty() {
+        md.push_str(
+            &s.resolved
+                .replace("{n}", &opts.resolved_since_last.len().to_string()),
+        );
+        md.push('\n');
+        for (path, line) in &opts.resolved_since_last {
+            md.push_str(&format!("- `{path}:{line}`\n"));
+        }
+        md.push('\n');
     }
 
     if !review.pr_summary.walkthrough.trim().is_empty() {
@@ -474,6 +512,14 @@ pub fn render_console(review: &PullRequestReviewOutput, title: &str, language: &
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn head_marker_round_trips_and_resolved_section_renders() {
+        let body = format!("{REVIEW_MARKER}\n{HEAD_MARKER_PREFIX}abc1234def -->\n## Review");
+        assert_eq!(head_from_body(&body).as_deref(), Some("abc1234def"));
+        assert!(head_from_body("<!-- altanix-head: HEAD -->").is_none());
+        assert!(head_from_body("no marker").is_none());
+    }
     use crate::models::{
         CommentCategory, FindingSource, InlineComment, PrSummary, UnanchoredFinding,
     };
@@ -532,6 +578,8 @@ mod tests {
                 bot_mention: None,
                 footer: true,
                 include_tests: true,
+                head_sha: None,
+                resolved_since_last: Vec::new(),
             },
         );
         assert!(md.starts_with(REVIEW_MARKER));
@@ -555,6 +603,8 @@ mod tests {
                 bot_mention: Some("@altanix-bot"),
                 footer: false,
                 include_tests: false,
+                head_sha: None,
+                resolved_since_last: Vec::new(),
             },
         );
         assert!(md.contains("@altanix-bot learn"));

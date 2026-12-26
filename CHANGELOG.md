@@ -7,6 +7,9 @@ All notable changes to this project are documented here. The format follows
 ## [Unreleased]
 
 ### Added
+- Incremental re-reviews: a published review records its commit; the next run on the same
+  pull request sends only the files changed since then to the model, keeps earlier comments
+  and lists resolved ones (`--no-incremental`, `ALTANIX_INCREMENTAL=0`).
 - Disk cache of model answers keyed by prompt, schema and model (`--no-cache`,
   `ALTANIX_LLM_CACHE=0`): re-runs on the same commit make no provider calls.
 - A notice when a change adds 30+ source lines without touching any test file.

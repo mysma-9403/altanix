@@ -84,6 +84,16 @@ The gate (`fail_on`) is enforced after SARIF upload, so the upload happens even
 when the job fails. Exit code 2 (the review could not run) fails the step
 immediately.
 
+## Incremental re-reviews
+
+Every published review records the commit it looked at (a hidden
+`<!-- altanix-head: … -->` marker). When a pull request gets new commits, the
+next run asks GitHub which files changed since that commit and sends only
+those to the model; the deterministic analyzers still cover the whole diff,
+earlier inline comments are kept, duplicates are skipped and comments whose
+finding disappeared are listed under "Resolved since the previous review".
+Disable with `--no-incremental` or `ALTANIX_INCREMENTAL=0`.
+
 ## Large pull requests
 
 GitHub refuses to render the unified diff of pull requests with more than 300

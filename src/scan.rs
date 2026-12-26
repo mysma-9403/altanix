@@ -76,6 +76,7 @@ pub struct ScanRequest {
     pub no_tests: bool,
     pub no_verify: bool,
     pub no_cache: bool,
+    pub no_incremental: bool,
     pub quiet: bool,
     pub format: OutputFormat,
     pub title: Option<String>,
@@ -116,6 +117,7 @@ impl ScanRequest {
             no_tests: false,
             no_verify: false,
             no_cache: false,
+            no_incremental: false,
             quiet: false,
             format: OutputFormat::Text,
             title: None,
@@ -735,6 +737,7 @@ pub async fn run_scan(req: ScanRequest) -> Result<ScanOutcome> {
             _ => diff_description.clone(),
         });
 
+    let mut reviewed_head: Option<String> = None;
     let review = if raw_diff.trim().is_empty() {
         info!("no changes to review");
         empty_review(if crate::language::is_polish(&resolved.language) {
@@ -786,6 +789,38 @@ pub async fn run_scan(req: ScanRequest) -> Result<ScanOutcome> {
             .flatten()
             .map(|s| s.trim().to_string())
             .unwrap_or_else(|| "HEAD".to_string());
+        reviewed_head = (head_sha != "HEAD").then(|| head_sha.clone());
+
+        // Incremental re-review: when an earlier Altanix review recorded the commit it
+        // looked at, only files changed since then are sent to the model.
+        let mut incremental: Option<crate::orchestrator::IncrementalScope> = None;
+        if req.publish
+            && !req.no_incremental
+            && !req.update_baseline
+            && head_sha != "HEAD"
+            && env_non_empty("ALTANIX_INCREMENTAL").as_deref() != Some("0")
+            && let (Some(repo), Some(pr)) = (&req.repo, req.pr)
+            && gh.has_token()
+            && let Ok((owner, name)) = split_repo(repo)
+            && let Some(previous) = gh.last_review_head(owner, name, pr).await
+            && previous != head_sha
+        {
+            match gh
+                .files_changed_between(owner, name, &previous, &head_sha)
+                .await
+            {
+                Ok(files) => {
+                    info!(since = %previous, files = files.len(), "incremental re-review");
+                    incremental = Some(crate::orchestrator::IncrementalScope {
+                        since: previous,
+                        changed_files: files.into_iter().collect(),
+                    });
+                }
+                Err(e) => {
+                    warn!(error = %e, "could not compute the files changed since the last review; reviewing everything")
+                }
+            }
+        }
 
         let ignore_globs = crate::review_filters::compile_ignore_globs(&resolved.ignore)
             .map_err(|e| anyhow!(e))?;
@@ -826,6 +861,7 @@ pub async fn run_scan(req: ScanRequest) -> Result<ScanOutcome> {
         opts.max_diff_chars = resolved.max_diff_chars;
         opts.max_comments = resolved.max_comments;
         opts.baseline = baseline.as_ref();
+        opts.incremental = incremental.as_ref();
 
         // Boxed: the pipeline future is large and must not live on a small stack.
         Box::pin(orchestrator.run(&raw_diff, &opts)).await?
@@ -886,6 +922,7 @@ pub async fn run_scan(req: ScanRequest) -> Result<ScanOutcome> {
                         bot_mention: None,
                         include_tests: resolved.stages.tests,
                         dry_run: false,
+                        head_sha: reviewed_head.as_deref(),
                     };
                     match gh
                         .publish_review(owner, name, pr, &review, None, &publish_opts)
@@ -922,6 +959,8 @@ pub async fn run_scan(req: ScanRequest) -> Result<ScanOutcome> {
                 bot_mention: None,
                 footer: true,
                 include_tests: false,
+                head_sha: None,
+                resolved_since_last: Vec::new(),
             },
         );
         if let Err(e) = crate::ci_output::append_step_summary(&markdown) {
@@ -1015,6 +1054,12 @@ pub async fn run_scan(req: ScanRequest) -> Result<ScanOutcome> {
                     );
                 } else if let Some(note) = &report.note {
                     println!("⚠️  Not published: {note}");
+                }
+                if report.resolved_since_last > 0 {
+                    println!(
+                        "♻️  {} earlier finding(s) no longer apply and are listed as resolved.",
+                        report.resolved_since_last
+                    );
                 }
             }
         }

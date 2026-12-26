@@ -7,7 +7,7 @@
 //! reported instead of failing the whole run.
 
 use crate::models::{GitHubBatchComment, GitHubReviewRequest, PullRequestReviewOutput, Severity};
-use crate::summary::{REVIEW_MARKER, SummaryOptions, render_review_markdown};
+use crate::summary::{REVIEW_MARKER, SummaryOptions, head_from_body, render_review_markdown};
 use anyhow::{Context, Result};
 use chrono::Utc;
 use serde::{Deserialize, Serialize};
@@ -59,6 +59,8 @@ pub struct PublishOptions<'a> {
     pub include_tests: bool,
     /// Build the payload but do not send it.
     pub dry_run: bool,
+    /// Commit being reviewed; recorded in the review body for incremental re-reviews.
+    pub head_sha: Option<&'a str>,
 }
 
 impl<'a> PublishOptions<'a> {
@@ -71,6 +73,7 @@ impl<'a> PublishOptions<'a> {
             bot_mention: Some("@altanix-bot"),
             include_tests: true,
             dry_run: false,
+            head_sha: None,
         }
     }
 }
@@ -83,6 +86,8 @@ pub struct PublishReport {
     pub skipped_duplicates: usize,
     pub event: String,
     pub updated_in_place: bool,
+    /// Earlier inline comments whose finding no longer exists in this review.
+    pub resolved_since_last: usize,
     pub review_url: Option<String>,
     /// Human readable note when something non-fatal happened (fallback path, missing permission).
     pub note: Option<String>,
@@ -214,6 +219,72 @@ impl GitHubClient {
             }
         }
         Ok(diff)
+    }
+
+    /// The commit recorded by the most recent earlier Altanix review on the
+    /// pull request, if any (see `summary::HEAD_MARKER_PREFIX`).
+    pub async fn last_review_head(
+        &self,
+        owner: &str,
+        repo: &str,
+        pull_number: u64,
+    ) -> Option<String> {
+        let url = format!(
+            "{}/repos/{owner}/{repo}/pulls/{pull_number}/reviews?per_page=100",
+            self.api_base
+        );
+        let resp = self
+            .client
+            .get(&url)
+            .headers(self.headers())
+            .send()
+            .await
+            .ok()?;
+        let reviews = resp.json::<Vec<serde_json::Value>>().await.ok()?;
+        reviews
+            .iter()
+            .filter(|r| {
+                r["body"]
+                    .as_str()
+                    .is_some_and(|b| b.contains(REVIEW_MARKER))
+            })
+            .filter_map(|r| head_from_body(r["body"].as_str().unwrap_or("")))
+            .next_back()
+    }
+
+    /// Paths touched between two commits according to the compare endpoint
+    /// (new and previous names of renamed files).
+    pub async fn files_changed_between(
+        &self,
+        owner: &str,
+        repo: &str,
+        base: &str,
+        head: &str,
+    ) -> Result<Vec<String>> {
+        let url = format!(
+            "{}/repos/{owner}/{repo}/compare/{base}...{head}?per_page=250",
+            self.api_base
+        );
+        let resp = self
+            .client
+            .get(&url)
+            .headers(self.headers())
+            .send()
+            .await
+            .context("compare request failed")?;
+        if !resp.status().is_success() {
+            anyhow::bail!("compare {base}...{head} failed: HTTP {}", resp.status());
+        }
+        let json: serde_json::Value = resp.json().await.context("compare response is not JSON")?;
+        let mut files = Vec::new();
+        for f in json["files"].as_array().into_iter().flatten() {
+            for key in ["filename", "previous_filename"] {
+                if let Some(name) = f[key].as_str() {
+                    files.push(name.to_string());
+                }
+            }
+        }
+        Ok(files)
     }
 
     /// `(head_sha, base_ref)` of a pull request.
@@ -557,6 +628,25 @@ impl GitHubClient {
         } else {
             existing_bot_reviews.len() + 1
         };
+        // Earlier inline comments whose finding is gone from this review.
+        let current: Vec<(&str, usize, String)> = review_output
+            .inline_comments
+            .iter()
+            .filter(|c| c.confidence_score >= opts.min_confidence)
+            .map(|c| (c.file_path.as_str(), c.end_line, signature(&c.comment_body)))
+            .collect();
+        let mut resolved_since_last: Vec<(String, usize)> = existing_inline
+            .iter()
+            .filter(|(path, line, sig)| {
+                !current
+                    .iter()
+                    .any(|(p, l, s)| *p == path && (s == sig || *l == *line))
+            })
+            .map(|(path, line, _)| (path.clone(), *line))
+            .collect();
+        resolved_since_last.sort();
+        resolved_since_last.dedup();
+        report.resolved_since_last = resolved_since_last.len();
         let body = render_review_markdown(
             review_output,
             &SummaryOptions {
@@ -565,6 +655,8 @@ impl GitHubClient {
                 bot_mention: opts.bot_mention,
                 footer: true,
                 include_tests: opts.include_tests,
+                head_sha: opts.head_sha,
+                resolved_since_last,
             },
         );
 
@@ -992,6 +1084,7 @@ mod tests {
             bot_mention: None,
             include_tests: false,
             dry_run: true,
+            head_sha: None,
         };
         let report = client
             .publish_review("o", "r", 1, &review(Severity::Critical), None, &opts)
@@ -1023,6 +1116,7 @@ mod tests {
             bot_mention: None,
             include_tests: false,
             dry_run: false,
+            head_sha: None,
         }
     }
 
@@ -1207,6 +1301,84 @@ mod tests {
             "### Title"
         );
         assert_eq!(signature("<sub>only footer</sub>"), "");
+    }
+
+    #[tokio::test]
+    async fn incremental_helpers_read_the_previous_head_and_the_changed_files() {
+        use crate::test_support::{MockResponse, MockServer};
+        let server = MockServer::with_responder(|req, _| {
+            if req.path.starts_with("/repos/o/r/pulls/5/reviews") {
+                return MockResponse::json(
+                    200,
+                    r#"[{"id":1,"user":{"login":"github-actions[bot]"},"body":"<!-- altanix-review -->\n<!-- altanix-head: 1111111aaaaaaa -->\n## old"},{"id":2,"user":{"login":"human"},"body":"LGTM"},{"id":3,"user":{"login":"github-actions[bot]"},"body":"<!-- altanix-review -->\n<!-- altanix-head: 2222222bbbbbbb -->\n## newer"}]"#,
+                );
+            }
+            if req.path.starts_with("/repos/o/r/compare/2222222bbbbbbb...3333333ccccccc") {
+                return MockResponse::json(
+                    200,
+                    r#"{"files":[{"filename":"src/a.rs","status":"modified"},{"filename":"src/new.rs","previous_filename":"src/old.rs","status":"renamed"}]}"#,
+                );
+            }
+            MockResponse::json(404, "{}")
+        })
+        .await;
+        let client = GitHubClient::with_api_base(Some("t".into()), server.base_url.clone());
+        assert_eq!(
+            client.last_review_head("o", "r", 5).await.as_deref(),
+            Some("2222222bbbbbbb")
+        );
+        let files = client
+            .files_changed_between("o", "r", "2222222bbbbbbb", "3333333ccccccc")
+            .await
+            .unwrap();
+        assert_eq!(files, vec!["src/a.rs", "src/new.rs", "src/old.rs"]);
+    }
+
+    #[tokio::test]
+    async fn resolved_earlier_comments_are_listed_and_the_head_is_recorded() {
+        use crate::test_support::{MockResponse, MockServer};
+        let server = MockServer::with_responder(|req, _| {
+            match (req.method.as_str(), req.path.as_str()) {
+                ("GET", p) if p.starts_with("/repos/o/r/pulls/5/reviews") => MockResponse::json(200, "[]"),
+                ("GET", p) if p.starts_with("/repos/o/r/pulls/5/comments") => MockResponse::json(
+                    200,
+                    r#"[{"user":{"login":"github-actions[bot]"},"path":"src/gone.rs","line":9,"body":"<!-- altanix-inline -->\n### Old problem\nfixed now\n<sub>HIGH</sub>"},{"user":{"login":"github-actions[bot]"},"path":"src/a.rs","line":3,"body":"<!-- altanix-inline -->\n### Title\nbody\n<sub>HIGH</sub>"}]"#,
+                ),
+                ("POST", "/repos/o/r/pulls/5/reviews") => MockResponse::json(200, r#"{"id": 90, "html_url": "https://x/review/90"}"#),
+                _ => MockResponse::json(404, r#"{"message":"not mocked"}"#),
+            }
+        })
+        .await;
+        let client = GitHubClient::with_api_base(Some("t".into()), server.base_url.clone());
+        let mut opts = opts();
+        opts.head_sha = Some("3333333ccccccc");
+        let report = client
+            .publish_review("o", "r", 5, &review(Severity::High), None, &opts)
+            .await
+            .unwrap();
+        assert_eq!(
+            report.resolved_since_last, 1,
+            "src/gone.rs:9 has no finding any more"
+        );
+        assert_eq!(
+            report.skipped_duplicates, 1,
+            "src/a.rs:3 is still reported and already posted"
+        );
+        let posted = server
+            .requests()
+            .into_iter()
+            .find(|r| r.method == "POST")
+            .expect("review posted");
+        let body = posted.json()["body"].as_str().unwrap().to_string();
+        assert!(
+            body.contains("<!-- altanix-head: 3333333ccccccc -->"),
+            "{body}"
+        );
+        assert!(
+            body.contains("Resolved since the previous review (1)"),
+            "{body}"
+        );
+        assert!(body.contains("`src/gone.rs:9`"), "{body}");
     }
 
     #[test]

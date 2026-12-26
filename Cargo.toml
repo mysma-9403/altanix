@@ -34,6 +34,24 @@ default = []
 # Self-hosted GitHub App webhook server, dashboard and review queue (axum).
 # Not needed for the CLI, the GitHub Action or the MCP server.
 server = ["dep:axum", "dep:hmac", "dep:tokio-util"]
+# Real parsers (tree-sitter core + grammars) for syntax checks and function
+# spans; stage 1 of replacing the regex heuristics. Opt-in until the release
+# cross-compiles are validated with the C grammars.
+ast = [
+    "dep:tree-sitter",
+    "dep:tree-sitter-rust",
+    "dep:tree-sitter-python",
+    "dep:tree-sitter-javascript",
+    "dep:tree-sitter-typescript",
+    "dep:tree-sitter-go",
+    "dep:tree-sitter-java",
+    "dep:tree-sitter-c-sharp",
+    "dep:tree-sitter-php",
+    "dep:tree-sitter-ruby",
+    "dep:tree-sitter-cpp",
+    "dep:tree-sitter-c",
+    "dep:tree-sitter-kotlin-ng",
+]
 
 [dependencies]
 tokio = { version = "1.40", features = ["full"] }
@@ -55,6 +73,20 @@ uuid = { version = "1.10", features = ["v4", "serde"] }
 axum = { version = "0.7", optional = true }
 hmac = { version = "0.12", optional = true }
 tokio-util = { version = "0.7", optional = true }
+# `ast` feature: tree-sitter core and grammars (the grammars compile C via `cc`).
+tree-sitter = { version = "0.25", optional = true }
+tree-sitter-rust = { version = "0.24", optional = true }
+tree-sitter-python = { version = "0.25", optional = true }
+tree-sitter-javascript = { version = "0.25", optional = true }
+tree-sitter-typescript = { version = "0.23", optional = true }
+tree-sitter-go = { version = "0.25", optional = true }
+tree-sitter-java = { version = "0.23", optional = true }
+tree-sitter-c-sharp = { version = "0.25", optional = true }
+tree-sitter-php = { version = "0.25", optional = true }
+tree-sitter-ruby = { version = "0.23", optional = true }
+tree-sitter-cpp = { version = "0.23", optional = true }
+tree-sitter-c = { version = "0.24", optional = true }
+tree-sitter-kotlin-ng = { version = "1.1", optional = true }
 
 [dev-dependencies]
 assert_cmd = "2"

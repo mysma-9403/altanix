@@ -7,6 +7,8 @@ All notable changes to this project are documented here. The format follows
 ## [Unreleased]
 
 ### Added
+- Opt-in `ast` cargo feature with tree-sitter grammars for 13 languages (`syntax` module:
+  syntax errors and function spans), the first step of replacing the regex heuristics.
 - Verification pass: after review and security, the model re-reads each of its own
   findings against the diff and withdraws unsupported ones; withdrawn findings are listed
   in the summary and the JSON (`stages.verify`, `--no-verify`).

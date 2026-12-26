@@ -75,6 +75,9 @@ mod static_findings;
 mod suggestion_validator;
 mod summary;
 mod symbol_graph;
+#[allow(dead_code)]
+// stage 1 of the parser migration: the analyzers start calling it in the next step
+mod syntax;
 mod taint_analysis;
 #[cfg(feature = "server")]
 mod tenant;

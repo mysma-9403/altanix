@@ -49,6 +49,15 @@ jobs:
       # dependency versions compatible with rust-version here.
       - run: cargo update --quiet && cargo check --all-targets
 
+  parsers:
+    name: Parsers (tree-sitter, feature ast)
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v7
+      - uses: dtolnay/rust-toolchain@stable
+      - uses: Swatinem/rust-cache@v2
+      - run: cargo test --locked --features ast --bin altanix -- syntax::
+
   lint:
     name: Lint
     runs-on: ubuntu-latest

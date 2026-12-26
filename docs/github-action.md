@@ -84,6 +84,23 @@ The gate (`fail_on`) is enforced after SARIF upload, so the upload happens even
 when the job fails. Exit code 2 (the review could not run) fails the step
 immediately.
 
+## Verification on the runner
+
+The scan runs where the repository is checked out, so proposals are checked
+against the real files before they are published:
+
+- **Code suggestions** are applied to a temporary copy of the file and parsed
+  with the syntax checker available on the runner (`rustfmt`, `python3 -m
+  py_compile`, `node --check`, `ruby -c`, `php -l`, `gofmt`; with the `ast`
+  build, tree-sitter for 13 languages). A suggestion that breaks the file is
+  withheld and the comment says so.
+- **Generated tests** are executed when the job passes `--run-generated-tests`
+  (through `extra_args`): the file is written into the checkout, run with its
+  framework (pytest, jest, vitest, mocha, go test, cargo test, rspec, phpunit),
+  then removed. Failing tests are dropped from the review, the others carry a
+  `verification` outcome in the JSON. `ALTANIX_TEST_TIMEOUT_SECS` (default 120)
+  bounds each run.
+
 ## Incremental re-reviews
 
 Every published review records the commit it looked at (a hidden

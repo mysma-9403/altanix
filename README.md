@@ -166,6 +166,12 @@ flowchart LR
     J --> K[JSON · HTML · SARIF · GitHub review · annotations · job summary]
 ```
 
+Before anything is published, code suggestions are verified on the runner: each
+one is applied to a copy of the real file and parsed with the local toolchain
+(or tree-sitter in the `ast` build); suggestions that break the file are
+withheld. `--run-generated-tests` additionally executes generated tests in the
+checkout and drops the failing ones.
+
 ## Configuration
 
 `altanix init` writes a commented `.altanix.yml`. Precedence everywhere is

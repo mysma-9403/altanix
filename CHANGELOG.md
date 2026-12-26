@@ -7,6 +7,10 @@ All notable changes to this project are documented here. The format follows
 ## [Unreleased]
 
 ### Added
+- Runner-side verification: code suggestions are applied to a copy of the real file and
+  parsed with the local toolchain (rustfmt, py_compile, node --check, ruby -c, php -l,
+  gofmt; tree-sitter in the `ast` build) and withheld when the file no longer parses;
+  `--run-generated-tests` executes generated tests in the checkout and drops failing ones.
 - Incremental re-reviews: a published review records its commit; the next run on the same
   pull request sends only the files changed since then to the model, keeps earlier comments
   and lists resolved ones (`--no-incremental`, `ALTANIX_INCREMENTAL=0`).

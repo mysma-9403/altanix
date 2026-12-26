@@ -499,6 +499,10 @@ pub struct GeneratedTest {
     pub coverage_focus: String,
     #[serde(default)]
     pub description: String,
+    /// Outcome of running the test on the runner (`--run-generated-tests`):
+    /// `passed`, `failed: …` or `not run: …`.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub verification: Option<String>,
 }
 
 /// Accepts numbers or numeric strings; models occasionally quote numbers.

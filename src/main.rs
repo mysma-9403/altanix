@@ -74,8 +74,7 @@ mod semver_guard;
 mod server;
 mod static_findings;
 mod suggestion_validator;
-#[allow(dead_code)]
-// Runner-side syntax check of code suggestions; wired into the scan step.
+/// Runner-side syntax check of code suggestions.
 mod suggestion_verifier;
 mod summary;
 mod suppressions;
@@ -86,8 +85,7 @@ mod syntax;
 mod taint_analysis;
 #[cfg(feature = "server")]
 mod tenant;
-#[allow(dead_code)]
-// Opt-in execution of generated tests inside the checkout.
+/// Opt-in execution of generated tests inside the checkout.
 mod test_runner;
 #[cfg(test)]
 mod test_support;
@@ -232,6 +230,10 @@ struct ReviewArgs {
     #[arg(long)]
     no_incremental: bool,
 
+    /// Run the generated tests inside the checkout (pytest, jest, vitest, mocha, go test, cargo test, rspec, phpunit); failing ones are dropped
+    #[arg(long)]
+    run_generated_tests: bool,
+
     /// JSON report path
     #[arg(
         short,
@@ -298,6 +300,7 @@ impl ReviewArgs {
         req.no_verify = self.no_verify;
         req.no_cache = self.no_cache;
         req.no_incremental = self.no_incremental;
+        req.run_generated_tests = self.run_generated_tests;
         req.output_json = self.output.clone();
         req.output_html = if self.no_html {
             None

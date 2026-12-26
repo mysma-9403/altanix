@@ -77,6 +77,7 @@ pub struct ScanRequest {
     pub no_verify: bool,
     pub no_cache: bool,
     pub no_incremental: bool,
+    pub run_generated_tests: bool,
     pub quiet: bool,
     pub format: OutputFormat,
     pub title: Option<String>,
@@ -118,6 +119,7 @@ impl ScanRequest {
             no_verify: false,
             no_cache: false,
             no_incremental: false,
+            run_generated_tests: false,
             quiet: false,
             format: OutputFormat::Text,
             title: None,
@@ -738,7 +740,7 @@ pub async fn run_scan(req: ScanRequest) -> Result<ScanOutcome> {
         });
 
     let mut reviewed_head: Option<String> = None;
-    let review = if raw_diff.trim().is_empty() {
+    let mut review = if raw_diff.trim().is_empty() {
         info!("no changes to review");
         empty_review(if crate::language::is_polish(&resolved.language) {
             "Brak zmian do przeanalizowania."
@@ -866,6 +868,9 @@ pub async fn run_scan(req: ScanRequest) -> Result<ScanOutcome> {
         // Boxed: the pipeline future is large and must not live on a small stack.
         Box::pin(orchestrator.run(&raw_diff, &opts)).await?
     };
+
+    // Runner-side verification: the checkout and toolchains are right here.
+    runner_verification(&mut review, &req.cwd, req.run_generated_tests);
 
     // Reports.
     write_text(&req.output_json, &serde_json::to_string_pretty(&review)?).await?;
@@ -1113,9 +1118,271 @@ pub async fn run_scan(req: ScanRequest) -> Result<ScanOutcome> {
     })
 }
 
+/// Checks code suggestions against the real files and, on request, runs the
+/// generated tests. Everything happens on the machine running the scan, so no
+/// code leaves it; findings are only downgraded, never invented.
+fn runner_verification(review: &mut PullRequestReviewOutput, root: &Path, run_tests: bool) {
+    let (checked, withheld, tools) = verify_suggestions(review, root);
+    if withheld > 0 {
+        review.pr_summary.notices.push(format!(
+            "{withheld} of {checked} code suggestion(s) were withheld because the patched file does not parse ({}).",
+            tools.join(", ")
+        ));
+    } else if checked > 0 {
+        info!(checked, "code suggestions parse after being applied");
+    }
+    if run_tests {
+        let (passed, failed, not_run) = run_generated_tests(review, root);
+        if passed + failed + not_run > 0 {
+            review.pr_summary.notices.push(format!(
+                "Generated tests were executed on the runner: {passed} passed, {failed} failed (dropped), {not_run} not run."
+            ));
+        }
+    }
+}
+
+/// `(checked, withheld, tools used)`; withheld suggestions are removed from
+/// the comment and replaced by a short note.
+pub(crate) fn verify_suggestions(
+    review: &mut PullRequestReviewOutput,
+    root: &Path,
+) -> (usize, usize, Vec<String>) {
+    use crate::suggestion_verifier::{SuggestionVerdict, apply_suggestion, check_suggestion};
+    let mut checked = 0usize;
+    let mut withheld = 0usize;
+    let mut tools: Vec<String> = Vec::new();
+    for comment in &mut review.inline_comments {
+        let Some(suggestion) = comment.suggested_code_replacement.clone() else {
+            continue;
+        };
+        if suggestion.trim().is_empty() || suggestion.trim() == "null" {
+            comment.suggested_code_replacement = None;
+            continue;
+        }
+        let mut check = check_suggestion(
+            root,
+            &comment.file_path,
+            comment.start_line,
+            comment.end_line,
+            &suggestion,
+        );
+        if check.verdict == SuggestionVerdict::NotChecked
+            && let Some(lang) = crate::syntax::language_for_path(&comment.file_path)
+            && let Ok(original) = std::fs::read_to_string(root.join(&comment.file_path))
+        {
+            let patched = apply_suggestion(
+                original.trim_start_matches('\u{feff}'),
+                comment.start_line,
+                comment.end_line,
+                &suggestion,
+            );
+            if let Some(issues) = crate::syntax::syntax_errors(lang, &patched) {
+                check = crate::suggestion_verifier::SuggestionCheck {
+                    verdict: if issues.is_empty() {
+                        SuggestionVerdict::Valid
+                    } else {
+                        SuggestionVerdict::Invalid
+                    },
+                    tool: Some("tree-sitter".to_string()),
+                    detail: issues
+                        .first()
+                        .map(|i| format!("line {}: {}", i.line, i.message)),
+                };
+            }
+        }
+        match check.verdict {
+            SuggestionVerdict::NotChecked => {}
+            SuggestionVerdict::Valid => {
+                checked += 1;
+                if let Some(tool) = check.tool
+                    && !tools.contains(&tool)
+                {
+                    tools.push(tool);
+                }
+            }
+            SuggestionVerdict::Invalid => {
+                checked += 1;
+                withheld += 1;
+                let tool = check.tool.unwrap_or_else(|| "syntax check".to_string());
+                if !tools.contains(&tool) {
+                    tools.push(tool.clone());
+                }
+                warn!(file = %comment.file_path, line = comment.end_line, tool, "code suggestion withheld: it does not parse after being applied");
+                comment.suggested_code_replacement = None;
+                comment.comment_body.push_str(&format!(
+                    "\n\n> ⚠️ A proposed code suggestion was withheld: the file does not parse after applying it ({tool}{}).",
+                    check
+                        .detail
+                        .as_deref()
+                        .map(|d| format!(": {}", d.lines().next().unwrap_or("").trim()))
+                        .unwrap_or_default()
+                ));
+            }
+        }
+    }
+    (checked, withheld, tools)
+}
+
+/// Runs every generated test inside the checkout; `(passed, failed, not run)`.
+/// Failing tests are dropped from the review, the others carry their outcome.
+pub(crate) fn run_generated_tests(
+    review: &mut PullRequestReviewOutput,
+    root: &Path,
+) -> (usize, usize, usize) {
+    use crate::test_runner::{TestRunStatus, run_generated_test};
+    let timeout = Duration::from_secs(
+        env_non_empty("ALTANIX_TEST_TIMEOUT_SECS")
+            .and_then(|v| v.parse().ok())
+            .unwrap_or(120),
+    );
+    let (mut passed, mut failed, mut not_run) = (0usize, 0usize, 0usize);
+    let mut kept = Vec::with_capacity(review.generated_tests.len());
+    for mut test in std::mem::take(&mut review.generated_tests) {
+        let run = run_generated_test(
+            root,
+            &test.test_framework,
+            &test.test_file_path,
+            &test.test_code,
+            timeout,
+        );
+        let tail: String = run.output_tail.chars().take(400).collect();
+        match run.status {
+            TestRunStatus::Passed => {
+                passed += 1;
+                test.verification = Some("passed".to_string());
+                kept.push(test);
+            }
+            TestRunStatus::Failed => {
+                failed += 1;
+                warn!(file = %test.test_file_path, "generated test failed on the runner and was dropped: {}", tail.trim());
+            }
+            TestRunStatus::NotRun => {
+                not_run += 1;
+                test.verification = Some(format!("not run: {}", tail.trim()));
+                kept.push(test);
+            }
+        }
+    }
+    review.generated_tests = kept;
+    (passed, failed, not_run)
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::models::InlineComment;
+
+    fn comment_with_suggestion(
+        file: &str,
+        start: usize,
+        end: usize,
+        suggestion: &str,
+    ) -> InlineComment {
+        InlineComment {
+            file_path: file.to_string(),
+            start_line: start,
+            end_line: end,
+            category: crate::models::CommentCategory::Bug,
+            severity: Severity::Medium,
+            confidence_score: 0.9,
+            cwe_id: None,
+            cve_or_ghsa_id: None,
+            reasoning_chain: String::new(),
+            comment_body: "### Fix".to_string(),
+            suggested_code_replacement: Some(suggestion.to_string()),
+            source: crate::models::FindingSource::Llm,
+        }
+    }
+
+    #[test]
+    fn suggestions_that_break_the_file_are_withheld() {
+        let dir = tempfile::tempdir().unwrap();
+        std::fs::create_dir_all(dir.path().join("src")).unwrap();
+        std::fs::write(
+            dir.path().join("src/app.py"),
+            "def total(items):\n    return sum(items)\n\nprint(total([1, 2]))\n",
+        )
+        .unwrap();
+        let mut review = PullRequestReviewOutput {
+            inline_comments: vec![
+                comment_with_suggestion("src/app.py", 2, 2, "    return sum(i for i in items)"),
+                comment_with_suggestion("src/app.py", 2, 2, "    return sum(i for i in items"),
+                comment_with_suggestion("src/missing.py", 1, 1, "x = 1"),
+            ],
+            ..empty_review()
+        };
+        let (checked, withheld, tools) = verify_suggestions(&mut review, dir.path());
+        if checked == 0 {
+            eprintln!("no python3 or tree-sitter available; suggestions were left unchecked");
+            assert!(
+                review
+                    .inline_comments
+                    .iter()
+                    .all(|c| c.suggested_code_replacement.is_some())
+            );
+            return;
+        }
+        assert_eq!((checked, withheld), (2, 1), "tools: {tools:?}");
+        assert!(
+            review.inline_comments[0]
+                .suggested_code_replacement
+                .is_some()
+        );
+        assert!(
+            review.inline_comments[1]
+                .suggested_code_replacement
+                .is_none()
+        );
+        assert!(review.inline_comments[1].comment_body.contains("withheld"));
+        assert!(
+            review.inline_comments[2]
+                .suggested_code_replacement
+                .is_some(),
+            "a file missing from the checkout cannot be checked"
+        );
+    }
+
+    #[test]
+    fn generated_tests_carry_their_runner_outcome() {
+        let dir = tempfile::tempdir().unwrap();
+        let mut review = PullRequestReviewOutput {
+            generated_tests: vec![crate::models::GeneratedTest {
+                target_file: "src/app.py".into(),
+                target_symbol: "total".into(),
+                test_framework: "unknown-framework".into(),
+                test_file_path: "tests/test_total.py".into(),
+                test_code: "def test_total():\n    assert 1 == 1\n".into(),
+                coverage_focus: String::new(),
+                description: String::new(),
+                verification: None,
+            }],
+            ..empty_review()
+        };
+        let (passed, failed, not_run) = run_generated_tests(&mut review, dir.path());
+        assert_eq!((passed, failed, not_run), (0, 0, 1));
+        assert!(
+            review.generated_tests[0]
+                .verification
+                .as_deref()
+                .unwrap()
+                .starts_with("not run")
+        );
+        assert!(
+            !dir.path().join("tests/test_total.py").exists(),
+            "nothing is left behind"
+        );
+    }
+
+    fn empty_review() -> PullRequestReviewOutput {
+        serde_json::from_value(serde_json::json!({
+            "pr_summary": {"walkthrough": "", "key_changes": [], "modifications": [], "changes_table": [], "risk_score": 1},
+            "security_audit_passed": true,
+            "inline_comments": [],
+            "docstrings_to_add": [],
+            "generated_tests": []
+        }))
+        .unwrap()
+    }
 
     #[test]
     fn diff_files_are_decoded_leniently() {

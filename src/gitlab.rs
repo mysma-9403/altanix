@@ -225,9 +225,7 @@ mod tests {
         assert!(!verify_gitlab_token("super-secret-token", None));
 
         assert_eq!(
-            derive_gitlab_base_url(Some(
-                "https://gitlab.example.com/acme/mobile-app"
-            )),
+            derive_gitlab_base_url(Some("https://gitlab.example.com/acme/mobile-app")),
             "https://gitlab.example.com"
         );
         assert_eq!(derive_gitlab_base_url(None), "https://gitlab.com");

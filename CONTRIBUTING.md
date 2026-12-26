@@ -75,3 +75,8 @@ an empty result is fine).
 ## Reporting bugs and ideas
 
 Use the issue templates. For security issues see [SECURITY.md](SECURITY.md).
+
+## Before you push
+
+`scripts/check.sh` runs the same formatting, clippy and test steps as CI for both
+feature sets; a push that passes it locally passes the Lint and Test jobs.

@@ -73,6 +73,9 @@ fn settings(server: &MockServer, model: &str) -> LlmSettings {
         timeout: Duration::from_secs(5),
         max_attempts: 3,
         retry_backoff: Duration::from_millis(5),
+        stage_models: Default::default(),
+        price_per_million_input: None,
+        price_per_million_output: None,
     }
 }
 
@@ -103,6 +106,12 @@ async fn happy_path_normalises_anchors_and_filters_model_findings() {
         .unwrap();
 
     assert_eq!(server.request_count(), 5, "one request per stage");
+    let usage = output.pr_summary.usage.as_ref().expect("usage is reported");
+    assert_eq!(usage.input_tokens, 500, "{usage:?}");
+    assert_eq!(usage.output_tokens, 100);
+    assert_eq!(usage.requests, 5);
+    assert_eq!(usage.stages.len(), 5);
+    assert!(usage.estimated_cost_usd.is_none(), "no prices configured");
     let first = &server.requests()[0];
     assert_eq!(first.header("authorization"), Some("Bearer test-key"));
     assert_eq!(first.json()["model"], "test-model");
@@ -409,6 +418,9 @@ async fn falls_back_to_the_next_provider() {
         timeout: Duration::from_secs(5),
         max_attempts: 2,
         retry_backoff: Duration::from_millis(5),
+        stage_models: Default::default(),
+        price_per_million_input: None,
+        price_per_million_output: None,
     };
     let output = orchestrator(settings)
         .run_pipeline_with_options(DIFF, "en", 0.80)
@@ -479,6 +491,9 @@ async fn gemini_request_shape_and_fallback_models() {
         timeout: Duration::from_secs(5),
         max_attempts: 2,
         retry_backoff: Duration::from_millis(5),
+        stage_models: Default::default(),
+        price_per_million_input: None,
+        price_per_million_output: None,
     };
     let output = orchestrator(settings)
         .run_pipeline_with_options(DIFF, "en", 0.80)
@@ -661,6 +676,9 @@ async fn gemini_requests_carry_a_response_schema() {
         timeout: std::time::Duration::from_secs(5),
         max_attempts: 2,
         retry_backoff: std::time::Duration::from_millis(5),
+        stage_models: Default::default(),
+        price_per_million_input: None,
+        price_per_million_output: None,
     };
     let output = orchestrator(settings)
         .run_pipeline_with_options(DIFF, "en", 0.80)
@@ -668,4 +686,59 @@ async fn gemini_requests_carry_a_response_schema() {
         .unwrap();
     assert_eq!(server.request_count(), 5);
     assert!(!output.inline_comments.is_empty());
+}
+
+#[tokio::test]
+async fn stage_models_route_each_stage_and_prices_give_a_cost_estimate() {
+    let server =
+        MockServer::with_responder(|req, _| openai_answer(canned(stage_of(&openai_prompt(req)))))
+            .await;
+    let mut settings = settings(&server, "default-model");
+    settings
+        .stage_models
+        .insert("security".to_string(), "strong-model".to_string());
+    settings
+        .stage_models
+        .insert("triage".to_string(), "cheap-model".to_string());
+    settings.price_per_million_input = Some(1.0);
+    settings.price_per_million_output = Some(10.0);
+    let output = orchestrator(settings)
+        .run_pipeline_with_options(DIFF, "en", 0.80)
+        .await
+        .unwrap();
+
+    for req in server.requests() {
+        let expected = match stage_of(&openai_prompt(&req)) {
+            "security" => "strong-model",
+            "triage" => "cheap-model",
+            _ => "default-model",
+        };
+        assert_eq!(
+            req.json()["model"],
+            expected,
+            "{}",
+            openai_prompt(&req).chars().take(80).collect::<String>()
+        );
+    }
+    let usage = output.pr_summary.usage.as_ref().unwrap();
+    // 500 input tokens at $1/M plus 100 output tokens at $10/M.
+    let cost = usage.estimated_cost_usd.unwrap();
+    assert!((cost - 0.0015).abs() < 1e-9, "{cost}");
+    assert!(
+        usage
+            .stages
+            .iter()
+            .any(|s| s.stage == "security" && s.model.starts_with("strong-model")),
+        "{:?}",
+        usage.stages
+    );
+    assert!(
+        output
+            .pr_summary
+            .engines
+            .iter()
+            .any(|e| e.starts_with("strong-model @")),
+        "{:?}",
+        output.pr_summary.engines
+    );
 }

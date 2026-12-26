@@ -334,6 +334,13 @@ pub fn resolve(req: &ScanRequest, file: &FileConfig) -> Result<Resolved> {
             timeout,
             max_attempts: crate::orchestrator::DEFAULT_LLM_ATTEMPTS,
             retry_backoff: Duration::from_secs(1),
+            stage_models: file.llm.stage_models.clone(),
+            price_per_million_input: env_non_empty("ALTANIX_PRICE_PER_MILLION_INPUT")
+                .and_then(|v| v.parse().ok())
+                .or(file.llm.price_per_million_input_tokens),
+            price_per_million_output: env_non_empty("ALTANIX_PRICE_PER_MILLION_OUTPUT")
+                .and_then(|v| v.parse().ok())
+                .or(file.llm.price_per_million_output_tokens),
         },
     })
 }
@@ -616,6 +623,7 @@ fn empty_review(walkthrough: &str) -> PullRequestReviewOutput {
             skipped_files: vec![],
             unanchored_findings: vec![],
             engines: vec![],
+            usage: None,
         },
         security_audit_passed: true,
         inline_comments: vec![],
@@ -928,6 +936,9 @@ pub async fn run_scan(req: ScanRequest) -> Result<ScanOutcome> {
             );
             println!();
             println!("⏱  {:.1}s", started.elapsed().as_secs_f64());
+            if let Some(usage) = &review.pr_summary.usage {
+                println!("🧮 {}", usage.summary_line());
+            }
             println!("📄 JSON: {}", req.output_json.display());
             if let Some(p) = &html_path {
                 println!("🌐 HTML: {}", p.display());

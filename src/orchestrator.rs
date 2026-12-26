@@ -97,7 +97,28 @@ pub struct LlmSettings {
     pub max_attempts: u32,
     /// Base delay of the exponential backoff between attempts.
     pub retry_backoff: Duration,
+    /// Model per stage (`triage`, `review`, `security`, `docs`, `tests`, `verify`); the
+    /// provider default is used for stages not listed. A `--model` override wins.
+    pub stage_models: HashMap<String, String>,
+    /// USD per million input / output tokens, for the cost estimate in the summary.
+    pub price_per_million_input: Option<f64>,
+    pub price_per_million_output: Option<f64>,
 }
+
+/// Stage identifier used for model routing and usage reporting.
+pub fn stage_id(prompt_name: &str) -> &'static str {
+    match prompt_name {
+        crate::prompts::TRIAGE => "triage",
+        crate::prompts::DEEP_REVIEW => "review",
+        crate::prompts::SECURITY_AUDIT => "security",
+        crate::prompts::DOCS_GENERATOR => "docs",
+        crate::prompts::TEST_GENERATOR => "tests",
+        _ => "other",
+    }
+}
+
+/// Stage identifiers accepted in `llm.stage_models`.
+pub const STAGE_IDS: &[&str] = &["triage", "review", "security", "docs", "tests", "verify"];
 
 impl Default for LlmSettings {
     fn default() -> Self {
@@ -106,6 +127,9 @@ impl Default for LlmSettings {
             timeout: DEFAULT_LLM_TIMEOUT,
             max_attempts: DEFAULT_LLM_ATTEMPTS,
             retry_backoff: Duration::from_secs(1),
+            stage_models: HashMap::new(),
+            price_per_million_input: None,
+            price_per_million_output: None,
         }
     }
 }
@@ -171,6 +195,9 @@ impl LlmSettings {
             timeout,
             max_attempts: DEFAULT_LLM_ATTEMPTS,
             retry_backoff: Duration::from_secs(1),
+            stage_models: HashMap::new(),
+            price_per_million_input: None,
+            price_per_million_output: None,
         }
     }
 }
@@ -251,8 +278,46 @@ impl std::fmt::Display for LlmError {
     }
 }
 
+/// Tokens reported by a provider for one request.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub struct TokenUsage {
+    pub input: u64,
+    pub output: u64,
+}
+
+impl TokenUsage {
+    fn add(&mut self, other: TokenUsage) {
+        self.input += other.input;
+        self.output += other.output;
+    }
+
+    /// Reads OpenAI (`usage`) or Gemini (`usageMetadata`) token counts.
+    fn from_response(json: &serde_json::Value) -> Self {
+        let input = json["usage"]["prompt_tokens"]
+            .as_u64()
+            .or_else(|| json["usageMetadata"]["promptTokenCount"].as_u64())
+            .unwrap_or(0);
+        let output = json["usage"]["completion_tokens"]
+            .as_u64()
+            .or_else(|| json["usageMetadata"]["candidatesTokenCount"].as_u64())
+            .unwrap_or(0);
+        Self { input, output }
+    }
+}
+
+/// What one successful provider call produced: validated JSON, the engine, tokens and request count.
+struct LlmAnswer {
+    json: String,
+    engine: String,
+    usage: TokenUsage,
+    requests: u32,
+}
+
 enum RequestOutcome {
-    Text(String),
+    Text {
+        text: String,
+        usage: TokenUsage,
+    },
     Retryable {
         message: String,
         retry_after: Option<Duration>,
@@ -334,6 +399,7 @@ struct StageRun<T> {
     value: Option<T>,
     engine: Option<String>,
     notice: Option<String>,
+    usage: Option<crate::models::StageUsage>,
 }
 
 impl<T> StageRun<T> {
@@ -342,6 +408,7 @@ impl<T> StageRun<T> {
             value: None,
             engine: None,
             notice: None,
+            usage: None,
         }
     }
 }
@@ -571,6 +638,7 @@ impl ReviewOrchestrator {
                     skipped_files,
                     unanchored_findings: Vec::new(),
                     engines: vec![STATIC_ENGINE.to_string()],
+                    usage: None,
                 },
                 security_audit_passed: true,
                 inline_comments: Vec::new(),
@@ -947,6 +1015,24 @@ impl ReviewOrchestrator {
             }
         }
         engines.push(STATIC_ENGINE.to_string());
+        let stage_usages: Vec<crate::models::StageUsage> = [
+            &triage_run.usage,
+            &review_run.usage,
+            &security_run.usage,
+            &docs_run.usage,
+            &tests_run.usage,
+        ]
+        .into_iter()
+        .flatten()
+        .cloned()
+        .collect();
+        let usage = (!stage_usages.is_empty()).then(|| {
+            crate::models::UsageReport::from_stages(
+                stage_usages,
+                self.llm.price_per_million_input,
+                self.llm.price_per_million_output,
+            )
+        });
 
         let llm_review_attempted = review_run.value.is_some();
         let llm_security_attempted = security_run.value.is_some();
@@ -1546,6 +1632,7 @@ impl ReviewOrchestrator {
                 skipped_files,
                 unanchored_findings,
                 engines,
+                usage,
             },
             security_audit_passed,
             inline_comments,
@@ -1570,23 +1657,34 @@ impl ReviewOrchestrator {
     ) -> StageRun<T> {
         info!(stage = label, "running LLM stage");
         match self.call_llm(prompt_name, input, ctx).await {
-            Ok((json, engine)) => match serde_json::from_str::<T>(&json) {
-                Ok(value) => StageRun {
-                    value: Some(value),
-                    engine: Some(engine),
-                    notice: None,
-                },
-                Err(e) => {
-                    warn!(stage = label, error = %e, "LLM answer did not match the expected schema");
-                    StageRun {
-                        value: None,
-                        engine: Some(engine),
-                        notice: Some(format!(
-                            "AI {label} returned an answer that did not match the expected schema ({e}); this stage was skipped."
-                        )),
+            Ok(answer) => {
+                let usage = Some(crate::models::StageUsage {
+                    stage: stage_id(prompt_name).to_string(),
+                    model: answer.engine.clone(),
+                    input_tokens: answer.usage.input,
+                    output_tokens: answer.usage.output,
+                    requests: answer.requests,
+                });
+                match serde_json::from_str::<T>(&answer.json) {
+                    Ok(value) => StageRun {
+                        value: Some(value),
+                        engine: Some(answer.engine),
+                        notice: None,
+                        usage,
+                    },
+                    Err(e) => {
+                        warn!(stage = label, error = %e, "LLM answer did not match the expected schema");
+                        StageRun {
+                            value: None,
+                            engine: Some(answer.engine),
+                            notice: Some(format!(
+                                "AI {label} returned an answer that did not match the expected schema ({e}); this stage was skipped."
+                            )),
+                            usage,
+                        }
                     }
                 }
-            },
+            }
             Err(LlmError::NotConfigured) => StageRun::skipped(),
             Err(LlmError::Exhausted(e)) => {
                 warn!(stage = label, error = %e, "LLM stage unavailable");
@@ -1596,6 +1694,7 @@ impl ReviewOrchestrator {
                     notice: Some(format!(
                         "AI {label} unavailable: {e}. Only deterministic findings are included for this stage."
                     )),
+                    usage: None,
                 }
             }
         }
@@ -1608,10 +1707,15 @@ impl ReviewOrchestrator {
         prompt_name: &str,
         input: &str,
         ctx: &LlmContext<'_>,
-    ) -> Result<(String, String), LlmError> {
+    ) -> Result<LlmAnswer, LlmError> {
         if self.llm.providers.is_empty() {
             return Err(LlmError::NotConfigured);
         }
+        let stage_model = self
+            .llm
+            .stage_models
+            .get(stage_id(prompt_name))
+            .map(String::as_str);
         let prompt_text = crate::prompts::load(prompt_name, self.prompts_dir.as_deref())
             .map_err(|e| LlmError::Exhausted(format!("cannot load prompt {prompt_name}: {e}")))?;
         let directive = resolve_language_directive(ctx.language);
@@ -1625,10 +1729,12 @@ impl ReviewOrchestrator {
         for provider in &self.llm.providers {
             match provider {
                 LlmProvider::Mock => {
-                    return Ok((
-                        self.generate_offline_response(prompt_name, input, ctx.language),
-                        "mock".to_string(),
-                    ));
+                    return Ok(LlmAnswer {
+                        json: self.generate_offline_response(prompt_name, input, ctx.language),
+                        engine: "mock".to_string(),
+                        usage: TokenUsage::default(),
+                        requests: 0,
+                    });
                 }
                 LlmProvider::Gemini {
                     api_key,
@@ -1638,6 +1744,9 @@ impl ReviewOrchestrator {
                     let key = ctx.api_key_override.unwrap_or(api_key);
                     let mut candidates: Vec<&str> = Vec::new();
                     if let Some(m) = ctx.model_override {
+                        candidates.push(m);
+                    }
+                    if let Some(m) = stage_model {
                         candidates.push(m);
                     }
                     candidates.push(model);
@@ -1657,7 +1766,14 @@ impl ReviewOrchestrator {
                             .attempt(&label, &target, &combined_prompt, schema)
                             .await
                         {
-                            Ok(json) => return Ok((json, cand.to_string())),
+                            Ok((json, usage, requests)) => {
+                                return Ok(LlmAnswer {
+                                    json,
+                                    engine: cand.to_string(),
+                                    usage,
+                                    requests,
+                                });
+                            }
                             Err(e) => errors.push(e),
                         }
                     }
@@ -1675,17 +1791,29 @@ impl ReviewOrchestrator {
                     } else {
                         format!("{}/chat/completions", base_url.trim_end_matches('/'))
                     };
-                    let label = provider.label();
+                    let chosen_model = ctx.model_override.or(stage_model).unwrap_or(model);
+                    let label = if chosen_model == model {
+                        provider.label()
+                    } else {
+                        format!("{chosen_model} @ {}", provider.label())
+                    };
                     let target = Target::OpenAi {
                         endpoint: &endpoint,
-                        model,
+                        model: chosen_model,
                         api_key: api_key.as_deref(),
                     };
                     match self
                         .attempt(&label, &target, &combined_prompt, schema)
                         .await
                     {
-                        Ok(json) => return Ok((json, label)),
+                        Ok((json, usage, requests)) => {
+                            return Ok(LlmAnswer {
+                                json,
+                                engine: label,
+                                usage,
+                                requests,
+                            });
+                        }
                         Err(e) => errors.push(e),
                     }
                 }
@@ -1701,11 +1829,16 @@ impl ReviewOrchestrator {
         target: &Target<'_>,
         prompt: &str,
         schema: Option<&crate::schemas::StageSchema>,
-    ) -> Result<String, String> {
-        let text = self
+    ) -> Result<(String, TokenUsage, u32), String> {
+        let (text, mut usage, mut requests) = self
             .with_retries(label, || self.request(target, prompt, schema))
             .await?;
-        self.ensure_json(label, text, prompt, target, schema).await
+        let (json, repair_usage, repair_requests) = self
+            .ensure_json(label, text, prompt, target, schema)
+            .await?;
+        usage.add(repair_usage);
+        requests += repair_requests;
+        Ok((json, usage, requests))
     }
 
     async fn request(
@@ -1758,27 +1891,32 @@ impl ReviewOrchestrator {
         original_prompt: &str,
         target: &Target<'_>,
         schema: Option<&crate::schemas::StageSchema>,
-    ) -> Result<String, String> {
+    ) -> Result<(String, TokenUsage, u32), String> {
         match validate_json_object(&text) {
-            Ok(json) => Ok(json),
+            Ok(json) => Ok((json, TokenUsage::default(), 0)),
             Err(err) => {
                 warn!(provider = label, %err, "answer was not valid JSON; asking for a repair");
                 let repair_prompt = format!(
                     "{original_prompt}\n\n---\nYour previous answer was not valid JSON ({err}). Previous answer:\n{}\n\nReturn ONLY the corrected JSON object, with no prose and no Markdown fences.",
                     text.chars().take(6_000).collect::<String>()
                 );
-                let repaired = self
+                let (repaired, usage, requests) = self
                     .with_retries(&format!("{label} (JSON repair)"), || {
                         self.request(target, &repair_prompt, schema)
                     })
                     .await?;
                 validate_json_object(&repaired)
+                    .map(|json| (json, usage, requests))
                     .map_err(|e| format!("{label} returned invalid JSON twice: {e}"))
             }
         }
     }
 
-    async fn with_retries<F, Fut>(&self, label: &str, mut call: F) -> Result<String, String>
+    async fn with_retries<F, Fut>(
+        &self,
+        label: &str,
+        mut call: F,
+    ) -> Result<(String, TokenUsage, u32), String>
     where
         F: FnMut() -> Fut,
         Fut: std::future::Future<Output = RequestOutcome>,
@@ -1787,7 +1925,7 @@ impl ReviewOrchestrator {
         let mut last_error = String::new();
         for attempt in 1..=attempts {
             match call().await {
-                RequestOutcome::Text(text) => return Ok(text),
+                RequestOutcome::Text { text, usage } => return Ok((text, usage, attempt)),
                 RequestOutcome::Fatal(e) => return Err(format!("{label}: {e}")),
                 RequestOutcome::Retryable {
                     message,
@@ -1945,7 +2083,10 @@ impl ReviewOrchestrator {
                 if status.is_success() {
                     match resp.json::<serde_json::Value>().await {
                         Ok(json) => match extract(&json) {
-                            Some(text) => RequestOutcome::Text(text),
+                            Some(text) => RequestOutcome::Text {
+                                text,
+                                usage: TokenUsage::from_response(&json),
+                            },
                             None => {
                                 let reason = json["candidates"][0]["finishReason"]
                                     .as_str()

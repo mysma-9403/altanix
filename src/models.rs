@@ -62,6 +62,82 @@ pub struct PrSummary {
     /// Engines that contributed to this review (model names, "static-analysis", ...).
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub engines: Vec<String>,
+    /// Tokens consumed by the model stages and, when prices are configured, the estimated cost.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub usage: Option<UsageReport>,
+}
+
+/// Token usage of one model stage.
+#[derive(Debug, Clone, Default, Serialize, Deserialize, PartialEq)]
+pub struct StageUsage {
+    pub stage: String,
+    pub model: String,
+    pub input_tokens: u64,
+    pub output_tokens: u64,
+    pub requests: u32,
+}
+
+/// Token usage of the whole review, with an optional cost estimate.
+#[derive(Debug, Clone, Default, Serialize, Deserialize, PartialEq)]
+pub struct UsageReport {
+    pub input_tokens: u64,
+    pub output_tokens: u64,
+    pub requests: u32,
+    /// `input_tokens / 1e6 * price_in + output_tokens / 1e6 * price_out`, when prices are known.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub estimated_cost_usd: Option<f64>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub stages: Vec<StageUsage>,
+}
+
+impl UsageReport {
+    /// Sums the stages; prices are USD per million tokens.
+    pub fn from_stages(
+        stages: Vec<StageUsage>,
+        price_per_million_input: Option<f64>,
+        price_per_million_output: Option<f64>,
+    ) -> Self {
+        let input_tokens = stages.iter().map(|s| s.input_tokens).sum();
+        let output_tokens = stages.iter().map(|s| s.output_tokens).sum();
+        let requests = stages.iter().map(|s| s.requests).sum();
+        let estimated_cost_usd = match (price_per_million_input, price_per_million_output) {
+            (None, None) => None,
+            (pi, po) => Some(
+                input_tokens as f64 / 1_000_000.0 * pi.unwrap_or(0.0)
+                    + output_tokens as f64 / 1_000_000.0 * po.unwrap_or(0.0),
+            ),
+        };
+        Self {
+            input_tokens,
+            output_tokens,
+            requests,
+            estimated_cost_usd,
+            stages,
+        }
+    }
+
+    /// Short human-readable form: `12.3k in / 1.2k out tokens, 5 requests (~$0.0123)`.
+    pub fn summary_line(&self) -> String {
+        fn compact(n: u64) -> String {
+            if n >= 1_000_000 {
+                format!("{:.1}M", n as f64 / 1_000_000.0)
+            } else if n >= 1_000 {
+                format!("{:.1}k", n as f64 / 1_000.0)
+            } else {
+                n.to_string()
+            }
+        }
+        let mut line = format!(
+            "{} in / {} out tokens, {} request(s)",
+            compact(self.input_tokens),
+            compact(self.output_tokens),
+            self.requests
+        );
+        if let Some(cost) = self.estimated_cost_usd {
+            line.push_str(&format!(" (~${cost:.4})"));
+        }
+        line
+    }
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]

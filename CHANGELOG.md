@@ -7,6 +7,9 @@ All notable changes to this project are documented here. The format follows
 ## [Unreleased]
 
 ### Added
+- Token usage per stage in the JSON output, the Markdown summary and the console, with an
+  estimated cost when prices are configured; `llm.stage_models` routes stages to different
+  models (cheap for triage, strong for security).
 - Schema-guided model output: each stage's JSON schema is sent as Gemini `responseSchema`
   or OpenAI-compatible `response_format: json_schema`, with automatic fallback to plain
   JSON mode for endpoints that reject it.

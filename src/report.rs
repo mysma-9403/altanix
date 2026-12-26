@@ -439,6 +439,7 @@ mod tests {
                 skipped_files: vec!["a.lock".into()],
                 unanchored_findings: vec![],
                 engines: vec!["mock".into()],
+                usage: None,
             },
             security_audit_passed: false,
             inline_comments: vec![InlineComment {

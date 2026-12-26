@@ -192,6 +192,7 @@ mod tests {
                 skipped_files: vec![],
                 unanchored_findings: vec![],
                 engines: vec![],
+                usage: None,
             },
             security_audit_passed: false,
             inline_comments: vec![

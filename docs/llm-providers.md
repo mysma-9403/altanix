@@ -69,6 +69,15 @@ Set `GEMINI_BASE_URL` to route requests through a gateway or proxy.
 - **Anchoring.** Line numbers in model findings are checked against the diff;
   see the README for the snapping and demotion rules.
 
+## Usage and cost
+
+Every review reports the tokens each stage consumed (`pr_summary.usage` in the
+JSON, one line in the Markdown summary and the console). With
+`llm.price_per_million_input_tokens` / `llm.price_per_million_output_tokens`
+configured, the report also carries an estimated cost in USD. Use
+`llm.stage_models` to route stages to different models, for example a cheap
+model for triage and documentation and a stronger one for the security audit.
+
 ## What is sent to the model
 
 - The decorated diff of reviewable files (`+ 123 | code` lines with exact line

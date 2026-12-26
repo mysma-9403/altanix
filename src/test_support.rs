@@ -217,7 +217,8 @@ pub fn openai_answer(content: &str) -> MockResponse {
     let body = serde_json::json!({
         "id": "chatcmpl-test",
         "object": "chat.completion",
-        "choices": [{ "index": 0, "message": { "role": "assistant", "content": content }, "finish_reason": "stop" }]
+        "choices": [{ "index": 0, "message": { "role": "assistant", "content": content }, "finish_reason": "stop" }],
+        "usage": { "prompt_tokens": 100, "completion_tokens": 20, "total_tokens": 120 }
     });
     MockResponse::json(200, body.to_string())
 }
@@ -225,7 +226,8 @@ pub fn openai_answer(content: &str) -> MockResponse {
 /// Wraps a JSON answer the way Gemini `generateContent` does.
 pub fn gemini_answer(content: &str) -> MockResponse {
     let body = serde_json::json!({
-        "candidates": [{ "content": { "parts": [{ "text": content }], "role": "model" }, "finishReason": "STOP" }]
+        "candidates": [{ "content": { "parts": [{ "text": content }], "role": "model" }, "finishReason": "STOP" }],
+        "usageMetadata": { "promptTokenCount": 100, "candidatesTokenCount": 20, "totalTokenCount": 120 }
     });
     MockResponse::json(200, body.to_string())
 }

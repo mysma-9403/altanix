@@ -52,6 +52,13 @@ llm:
   # auto | gemini | openai-compatible | none ("none" = deterministic analyzers only)
   provider: auto
   # model: gemini-flash-latest
+  # A cheaper model for triage/docs and a stronger one for the security audit:
+  # stage_models:
+  #   triage: gemini-flash-lite-latest
+  #   security: gemini-pro-latest
+  # Prices (USD per million tokens) turn the token report into a cost estimate:
+  # price_per_million_input_tokens: 0.30
+  # price_per_million_output_tokens: 2.50
   # base_url: http://localhost:11434/v1   # Ollama, vLLM, LM Studio, LiteLLM, OpenAI
   # api_key_env: LLM_API_KEY             # name of the env var that holds the key
   # timeout_secs: 90
@@ -125,6 +132,11 @@ pub struct LlmConfig {
     pub base_url: Option<String>,
     pub api_key_env: Option<String>,
     pub timeout_secs: Option<u64>,
+    /// Model per stage: `triage`, `review`, `security`, `docs`, `tests`, `verify`.
+    pub stage_models: std::collections::HashMap<String, String>,
+    /// USD per million tokens, used only for the cost estimate in the summary.
+    pub price_per_million_input_tokens: Option<f64>,
+    pub price_per_million_output_tokens: Option<f64>,
 }
 
 #[derive(Debug, Clone, Deserialize, PartialEq)]
@@ -171,6 +183,9 @@ const KNOWN_KEYS: &[(&str, &[&str])] = &[
             "base_url",
             "api_key_env",
             "timeout_secs",
+            "stage_models",
+            "price_per_million_input_tokens",
+            "price_per_million_output_tokens",
         ],
     ),
     ("stages", &["triage", "review", "security", "docs", "tests"]),
@@ -247,6 +262,30 @@ pub fn parse(text: &str) -> Result<FileConfig> {
             "min_confidence must be between 0.0 and 1.0"
         );
     }
+    for stage in config.llm.stage_models.keys() {
+        anyhow::ensure!(
+            crate::orchestrator::STAGE_IDS.contains(&stage.as_str()),
+            "llm.stage_models: unknown stage `{stage}` (expected one of {})",
+            crate::orchestrator::STAGE_IDS.join(", ")
+        );
+    }
+    for (name, price) in [
+        (
+            "price_per_million_input_tokens",
+            config.llm.price_per_million_input_tokens,
+        ),
+        (
+            "price_per_million_output_tokens",
+            config.llm.price_per_million_output_tokens,
+        ),
+    ] {
+        if let Some(p) = price {
+            anyhow::ensure!(
+                p >= 0.0 && p.is_finite(),
+                "llm.{name} must be a non-negative number"
+            );
+        }
+    }
     for key in [&config.fail_on, &config.request_changes_on]
         .into_iter()
         .flatten()
@@ -279,6 +318,16 @@ pub fn load_from_dir(dir: &Path) -> Result<Option<LoadedConfig>> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn stage_models_and_prices_are_validated() {
+        let cfg = parse("llm:\n  stage_models:\n    security: big\n    triage: small\n  price_per_million_input_tokens: 0.3\n").unwrap();
+        assert_eq!(cfg.llm.stage_models["security"], "big");
+        assert_eq!(cfg.llm.price_per_million_input_tokens, Some(0.3));
+        assert!(parse("llm:\n  stage_models:\n    deploy: x\n").is_err());
+        assert!(parse("llm:\n  price_per_million_output_tokens: -1\n").is_err());
+        assert!(unknown_keys("llm:\n  stage_models:\n    review: m\n").is_empty());
+    }
 
     #[test]
     fn unknown_keys_are_reported_with_hints() {

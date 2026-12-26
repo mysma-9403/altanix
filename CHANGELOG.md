@@ -6,6 +6,8 @@ All notable changes to this project are documented here. The format follows
 
 ## [Unreleased]
 
+## [0.4.0] - 2026-12-26
+
 ### Added
 - Runner-side verification: code suggestions are applied to a copy of the real file and
   parsed with the local toolchain (rustfmt, py_compile, node --check, ruby -c, php -l,

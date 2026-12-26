@@ -113,6 +113,7 @@ pub fn stage_id(prompt_name: &str) -> &'static str {
         crate::prompts::SECURITY_AUDIT => "security",
         crate::prompts::DOCS_GENERATOR => "docs",
         crate::prompts::TEST_GENERATOR => "tests",
+        crate::prompts::VERIFIER => "verify",
         _ => "other",
     }
 }
@@ -210,6 +211,8 @@ pub struct StageToggles {
     pub security: bool,
     pub docs: bool,
     pub tests: bool,
+    /// Second model pass that re-checks every model finding against the diff.
+    pub verify: bool,
 }
 
 impl Default for StageToggles {
@@ -220,6 +223,7 @@ impl Default for StageToggles {
             security: true,
             docs: true,
             tests: true,
+            verify: true,
         }
     }
 }
@@ -639,6 +643,7 @@ impl ReviewOrchestrator {
                     unanchored_findings: Vec::new(),
                     engines: vec![STATIC_ENGINE.to_string()],
                     usage: None,
+                    withdrawn_findings: Vec::new(),
                 },
                 security_audit_passed: true,
                 inline_comments: Vec::new(),
@@ -1015,7 +1020,8 @@ impl ReviewOrchestrator {
             }
         }
         engines.push(STATIC_ENGINE.to_string());
-        let stage_usages: Vec<crate::models::StageUsage> = [
+
+        let mut stage_usages: Vec<crate::models::StageUsage> = [
             &triage_run.usage,
             &review_run.usage,
             &security_run.usage,
@@ -1026,13 +1032,6 @@ impl ReviewOrchestrator {
         .flatten()
         .cloned()
         .collect();
-        let usage = (!stage_usages.is_empty()).then(|| {
-            crate::models::UsageReport::from_stages(
-                stage_usages,
-                self.llm.price_per_million_input,
-                self.llm.price_per_million_output,
-            )
-        });
 
         let llm_review_attempted = review_run.value.is_some();
         let llm_security_attempted = security_run.value.is_some();
@@ -1306,6 +1305,107 @@ impl ReviewOrchestrator {
             });
             proof_findings.push(proof);
         }
+
+        // 8b. Verification pass: the model re-reads each of its own findings against the diff
+        // and withdraws the ones the diff does not support.
+        #[derive(serde::Deserialize, Default)]
+        struct VerdictsWrapper {
+            #[serde(default)]
+            verdicts: crate::models::LenientVec<crate::models::VerificationVerdict>,
+        }
+        let summary_of = |body: &str| -> String {
+            body.lines()
+                .find(|l| !l.trim().is_empty())
+                .unwrap_or("")
+                .trim_start_matches('#')
+                .trim()
+                .chars()
+                .take(160)
+                .collect()
+        };
+        let mut withdrawn_findings: Vec<crate::models::WithdrawnFinding> = Vec::new();
+        let verify_run: StageRun<VerdictsWrapper> = if llm_available
+            && opts.stages.verify
+            && all_comments.iter().any(|c| c.source == FindingSource::Llm)
+        {
+            let listing: Vec<serde_json::Value> = all_comments
+                .iter()
+                .enumerate()
+                .filter(|(_, c)| c.source == FindingSource::Llm)
+                .map(|(i, c)| {
+                    serde_json::json!({
+                        "id": i + 1,
+                        "file_path": c.file_path,
+                        "start_line": c.start_line,
+                        "end_line": c.end_line,
+                        "category": c.category,
+                        "severity": c.severity,
+                        "claim": summary_of(&c.comment_body),
+                        "reasoning": c.reasoning_chain,
+                    })
+                })
+                .collect();
+            let input = format!(
+                "{diff_for_model}\n\n--- FINDINGS TO VERIFY (JSON) ---\n{}",
+                serde_json::to_string_pretty(&listing).unwrap_or_default()
+            );
+            self.run_stage("verification", crate::prompts::VERIFIER, &input, &ctx)
+                .await
+        } else {
+            StageRun::skipped()
+        };
+        if let Some(wrapper) = &verify_run.value {
+            let rejected: HashMap<usize, String> = wrapper
+                .verdicts
+                .items
+                .iter()
+                .filter(|v| !v.confirmed)
+                .map(|v| (v.id, v.reason.clone()))
+                .collect();
+            if !rejected.is_empty() {
+                let mut kept = Vec::with_capacity(all_comments.len());
+                for (i, c) in all_comments.into_iter().enumerate() {
+                    if c.source == FindingSource::Llm
+                        && let Some(reason) = rejected.get(&(i + 1))
+                    {
+                        info!(file = %c.file_path, line = c.end_line, %reason, "finding withdrawn by the verification pass");
+                        withdrawn_findings.push(crate::models::WithdrawnFinding {
+                            file_path: c.file_path.clone(),
+                            line: c.end_line,
+                            category: c.category.clone(),
+                            severity: c.severity.clone(),
+                            summary: summary_of(&c.comment_body),
+                            reason: reason.clone(),
+                        });
+                    } else {
+                        kept.push(c);
+                    }
+                }
+                all_comments = kept;
+                notices.push(format!(
+                    "The verification pass withdrew {} finding(s) the diff did not support; they are listed in the summary.",
+                    withdrawn_findings.len()
+                ));
+            }
+        }
+        if let Some(n) = &verify_run.notice {
+            notices.push(n.clone());
+        }
+        if let Some(e) = &verify_run.engine
+            && !engines.contains(e)
+        {
+            engines.push(e.clone());
+        }
+        if let Some(u) = &verify_run.usage {
+            stage_usages.push(u.clone());
+        }
+        let usage = (!stage_usages.is_empty()).then(|| {
+            crate::models::UsageReport::from_stages(
+                stage_usages,
+                self.llm.price_per_million_input,
+                self.llm.price_per_million_output,
+            )
+        });
 
         // Deterministic analyzers: taint flows, concurrency hazards, AI-code guard.
         let static_candidates: Vec<InlineComment> =
@@ -1633,6 +1733,7 @@ impl ReviewOrchestrator {
                 unanchored_findings,
                 engines,
                 usage,
+                withdrawn_findings,
             },
             security_audit_passed,
             inline_comments,
@@ -2145,6 +2246,7 @@ impl ReviewOrchestrator {
             .cloned()
             .unwrap_or_else(|| "src/main.rs".to_string());
         match prompt_filename {
+            crate::prompts::VERIFIER => r#"{"verdicts":[]}"#.to_string(),
             crate::prompts::TRIAGE => {
                 let files_to_review: Vec<serde_json::Value> = files
                     .iter()

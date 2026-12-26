@@ -201,6 +201,10 @@ struct ReviewArgs {
     #[arg(long)]
     no_tests: bool,
 
+    /// Skip the verification pass (the model re-checks its own findings against the diff)
+    #[arg(long)]
+    no_verify: bool,
+
     /// JSON report path
     #[arg(
         short,
@@ -262,6 +266,7 @@ impl ReviewArgs {
         req.max_comments = self.max_comments;
         req.no_docs = self.no_docs;
         req.no_tests = self.no_tests;
+        req.no_verify = self.no_verify;
         req.output_json = self.output.clone();
         req.output_html = if self.no_html {
             None

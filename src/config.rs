@@ -69,6 +69,7 @@ stages:
   security: true
   docs: true
   tests: true
+  verify: true   # second model pass that withdraws findings the diff does not support
 
 # Upper bound on the decorated diff sent to the model; larger diffs are trimmed
 # by priority and the omitted files are listed in the summary.
@@ -147,6 +148,7 @@ pub struct StagesConfig {
     pub security: bool,
     pub docs: bool,
     pub tests: bool,
+    pub verify: bool,
 }
 
 impl Default for StagesConfig {
@@ -157,6 +159,7 @@ impl Default for StagesConfig {
             security: true,
             docs: true,
             tests: true,
+            verify: true,
         }
     }
 }
@@ -188,7 +191,10 @@ const KNOWN_KEYS: &[(&str, &[&str])] = &[
             "price_per_million_output_tokens",
         ],
     ),
-    ("stages", &["triage", "review", "security", "docs", "tests"]),
+    (
+        "stages",
+        &["triage", "review", "security", "docs", "tests", "verify"],
+    ),
     ("max_diff_chars", &[]),
     ("max_comments", &[]),
 ];

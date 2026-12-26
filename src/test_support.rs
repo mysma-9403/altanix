@@ -207,6 +207,8 @@ pub fn stage_of(prompt_body: &str) -> &'static str {
         "docs"
     } else if prompt_body.contains("Lead QA / SDET") {
         "tests"
+    } else if prompt_body.contains("verification pass (Stage 6)") {
+        "verify"
     } else {
         "unknown"
     }

@@ -960,6 +960,7 @@ mod tests {
                 unanchored_findings: vec![],
                 engines: vec![],
                 usage: None,
+                withdrawn_findings: Vec::new(),
             },
             security_audit_passed: true,
             inline_comments: vec![InlineComment {

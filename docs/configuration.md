@@ -30,7 +30,7 @@ are ignored but reported as warnings, with a hint when a known key is close
 | `llm.timeout_secs` | integer | `90` | `ALTANIX_LLM_TIMEOUT_SECS` | Per-request timeout. |
 | `llm.stage_models` | map | none | | Model per stage (`triage`, `review`, `security`, `docs`, `tests`, `verify`), e.g. a cheap model for triage and a strong one for security. `--model` overrides all of them. |
 | `llm.price_per_million_input_tokens`, `llm.price_per_million_output_tokens` | number | none | `ALTANIX_PRICE_PER_MILLION_INPUT`, `ALTANIX_PRICE_PER_MILLION_OUTPUT` | USD prices that turn the token report into an estimated cost per review. |
-| `stages.triage` … `stages.tests` | booleans | all `true` | `--no-docs`, `--no-tests` | Enable or disable individual LLM stages. |
+| `stages.triage` … `stages.verify` | booleans | all `true` | `--no-docs`, `--no-tests`, `--no-verify` | Enable or disable individual LLM stages. `verify` is the second pass that withdraws model findings the diff does not support. |
 | `max_diff_chars` | integer | `160000` | `--max-diff-chars`, `ALTANIX_MAX_DIFF_CHARS` | Character budget for the decorated diff sent to the model. Larger diffs are trimmed by priority (source files first) and the omitted files are listed in the review. |
 | `max_comments` | integer | unlimited | `--max-comments` | Cap on inline comments; the rest stays in the JSON and SARIF reports and a notice says how many were held back. |
 

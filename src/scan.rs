@@ -72,6 +72,7 @@ pub struct ScanRequest {
     pub max_comments: Option<usize>,
     pub no_docs: bool,
     pub no_tests: bool,
+    pub no_verify: bool,
     pub quiet: bool,
     pub format: OutputFormat,
     pub title: Option<String>,
@@ -108,6 +109,7 @@ impl ScanRequest {
             max_comments: None,
             no_docs: false,
             no_tests: false,
+            no_verify: false,
             quiet: false,
             format: OutputFormat::Text,
             title: None,
@@ -214,6 +216,7 @@ pub fn resolve(req: &ScanRequest, file: &FileConfig) -> Result<Resolved> {
         security: file.stages.security,
         docs: file.stages.docs && !req.no_docs,
         tests: file.stages.tests && !req.no_tests,
+        verify: file.stages.verify && !req.no_verify,
     };
 
     let provider = req
@@ -624,6 +627,7 @@ fn empty_review(walkthrough: &str) -> PullRequestReviewOutput {
             unanchored_findings: vec![],
             engines: vec![],
             usage: None,
+            withdrawn_findings: Vec::new(),
         },
         security_audit_passed: true,
         inline_comments: vec![],

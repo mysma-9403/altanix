@@ -40,6 +40,7 @@ struct Strings {
     desc_col: &'static str,
     notices: &'static str,
     unanchored: &'static str,
+    withdrawn: &'static str,
     skipped: &'static str,
     tests: &'static str,
     teach_bot: &'static str,
@@ -68,6 +69,7 @@ fn strings(language: &str) -> Strings {
             desc_col: "Opis zmiany",
             notices: "### ℹ️ Uwagi o przebiegu analizy",
             unanchored: "### 📎 Znaleziska bez dokładnej linii",
+            withdrawn: "### 🔍 Znaleziska wycofane po weryfikacji",
             skipped: "pliki pominięte w analizie AI (wygenerowane, zależności, binarne)",
             tests: "### 🧪 Wygenerowane testy",
             teach_bot: "> 🧠 **Naucz Altanix reguł repozytorium:** napisz w komentarzu PR `{bot} learn: Twoja reguła`, a bot zapamięta ją dla kolejnych PR-ów. `{bot} review` wymusza ponowny skan.",
@@ -94,6 +96,7 @@ fn strings(language: &str) -> Strings {
             desc_col: "Beschreibung",
             notices: "### ℹ️ Hinweise zum Analyselauf",
             unanchored: "### 📎 Befunde ohne exakte Zeile",
+            withdrawn: "### 🔍 Nach der Verifizierung zurückgezogene Befunde",
             skipped: "von der KI-Prüfung ausgeschlossene Dateien (generiert, Abhängigkeiten, binär)",
             tests: "### 🧪 Generierte Tests",
             teach_bot: "> 🧠 **Altanix Projektregeln beibringen:** kommentieren Sie `{bot} learn: Ihre Regel` im PR; `{bot} review` löst einen neuen Scan aus.",
@@ -120,6 +123,7 @@ fn strings(language: &str) -> Strings {
             desc_col: "Description",
             notices: "### ℹ️ Notes about this run",
             unanchored: "### 📎 Findings without an exact line",
+            withdrawn: "### 🔍 Findings withdrawn by the verification pass",
             skipped: "files excluded from the AI review (generated, dependencies, binary)",
             tests: "### 🧪 Generated tests",
             teach_bot: "> 🧠 **Teach Altanix your repository rules:** comment `{bot} learn: your rule` on this PR and the bot remembers it for future reviews. `{bot} review` triggers a fresh scan.",
@@ -265,6 +269,23 @@ pub fn render_review_markdown(
                 u.category.as_str(),
                 u.summary.trim(),
                 u.reason
+            ));
+        }
+        md.push('\n');
+    }
+
+    if !review.pr_summary.withdrawn_findings.is_empty() {
+        md.push_str(s.withdrawn);
+        md.push('\n');
+        for w in &review.pr_summary.withdrawn_findings {
+            md.push_str(&format!(
+                "- `{}:{}` · **{}** · {} — {} _({})_\n",
+                w.file_path,
+                w.line,
+                w.severity.as_str(),
+                w.category.as_str(),
+                w.summary.trim(),
+                w.reason.trim()
             ));
         }
         md.push('\n');
@@ -479,6 +500,7 @@ mod tests {
                 }],
                 engines: vec!["static-analysis".into()],
                 usage: None,
+                withdrawn_findings: Vec::new(),
             },
             security_audit_passed: false,
             inline_comments: vec![InlineComment {

@@ -52,6 +52,7 @@ fn canned(stage: &str) -> &'static str {
         "security" => SECURITY,
         "docs" => DOCS,
         "tests" => TESTS,
+        "verify" => r#"{"verdicts":[]}"#,
         _ => "{}",
     }
 }
@@ -105,12 +106,17 @@ async fn happy_path_normalises_anchors_and_filters_model_findings() {
         .await
         .unwrap();
 
-    assert_eq!(server.request_count(), 5, "one request per stage");
+    assert_eq!(
+        server.request_count(),
+        6,
+        "one request per stage, including verification"
+    );
     let usage = output.pr_summary.usage.as_ref().expect("usage is reported");
-    assert_eq!(usage.input_tokens, 500, "{usage:?}");
-    assert_eq!(usage.output_tokens, 100);
-    assert_eq!(usage.requests, 5);
-    assert_eq!(usage.stages.len(), 5);
+    assert_eq!(usage.input_tokens, 600, "{usage:?}");
+    assert_eq!(usage.output_tokens, 120);
+    assert_eq!(usage.requests, 6);
+    assert_eq!(usage.stages.len(), 6);
+    assert!(usage.stages.iter().any(|s| s.stage == "verify"));
     assert!(usage.estimated_cost_usd.is_none(), "no prices configured");
     let first = &server.requests()[0];
     assert_eq!(first.header("authorization"), Some("Bearer test-key"));
@@ -428,10 +434,10 @@ async fn falls_back_to_the_next_provider() {
         .unwrap();
     assert_eq!(
         broken.request_count(),
-        10,
+        12,
         "two attempts for each of the five stages"
     );
-    assert_eq!(healthy.request_count(), 5);
+    assert_eq!(healthy.request_count(), 6);
     assert!(
         output
             .pr_summary
@@ -516,7 +522,7 @@ async fn gemini_request_shape_and_fallback_models() {
     );
     assert_eq!(
         server.request_count(),
-        10,
+        12,
         "one 404 plus one success per stage"
     );
 }
@@ -537,7 +543,7 @@ async fn identical_diff_is_served_from_cache_within_a_process() {
         .unwrap();
     assert_eq!(
         server.request_count(),
-        5,
+        6,
         "the second run must not call the model again"
     );
     assert_eq!(first.inline_comments.len(), second.inline_comments.len());
@@ -557,7 +563,7 @@ async fn secrets_are_masked_and_the_input_is_framed_as_untrusted() {
         .await
         .unwrap();
 
-    assert_eq!(server.request_count(), 5);
+    assert_eq!(server.request_count(), 6);
     for req in server.requests() {
         let prompt = openai_prompt(&req);
         assert!(
@@ -633,7 +639,7 @@ async fn json_schema_mode_falls_back_to_json_object_when_rejected() {
         .count();
     assert_eq!(
         plain,
-        5,
+        6,
         "every stage completed in plain JSON mode: {}",
         requests.len()
     );
@@ -684,7 +690,7 @@ async fn gemini_requests_carry_a_response_schema() {
         .run_pipeline_with_options(DIFF, "en", 0.80)
         .await
         .unwrap();
-    assert_eq!(server.request_count(), 5);
+    assert_eq!(server.request_count(), 6);
     assert!(!output.inline_comments.is_empty());
 }
 
@@ -721,9 +727,9 @@ async fn stage_models_route_each_stage_and_prices_give_a_cost_estimate() {
         );
     }
     let usage = output.pr_summary.usage.as_ref().unwrap();
-    // 500 input tokens at $1/M plus 100 output tokens at $10/M.
+    // 600 input tokens at $1/M plus 120 output tokens at $10/M.
     let cost = usage.estimated_cost_usd.unwrap();
-    assert!((cost - 0.0015).abs() < 1e-9, "{cost}");
+    assert!((cost - 0.0018).abs() < 1e-9, "{cost}");
     assert!(
         usage
             .stages
@@ -740,5 +746,65 @@ async fn stage_models_route_each_stage_and_prices_give_a_cost_estimate() {
             .any(|e| e.starts_with("strong-model @")),
         "{:?}",
         output.pr_summary.engines
+    );
+}
+
+#[tokio::test]
+async fn verification_pass_withdraws_findings_the_diff_does_not_support() {
+    let server = MockServer::with_responder(|req, _| {
+        let prompt = openai_prompt(req);
+        match stage_of(&prompt) {
+            "verify" => {
+                assert!(prompt.contains("--- FINDINGS TO VERIFY (JSON) ---"), "{prompt}");
+                assert!(prompt.contains("\"id\": 1"), "findings are numbered: {prompt}");
+                openai_answer(
+                    r#"{"verdicts":[{"id":1,"confirmed":false,"evidence_line":null,"reason":"line 11 sums prices; nothing is divided there"},{"id":2,"confirmed":true,"evidence_line":12,"reason":"division by items.len() on line 12"}]}"#,
+                )
+            }
+            stage => openai_answer(canned(stage)),
+        }
+    })
+    .await;
+    let baseline = orchestrator(settings(&server, "test-model"))
+        .run_pipeline_with_options(DIFF, "en", 0.80)
+        .await
+        .unwrap();
+    assert_eq!(
+        baseline.pr_summary.withdrawn_findings.len(),
+        1,
+        "{:?}",
+        baseline.pr_summary.withdrawn_findings
+    );
+    let withdrawn = &baseline.pr_summary.withdrawn_findings[0];
+    assert_eq!(withdrawn.file_path, "src/api.rs");
+    assert!(withdrawn.reason.contains("nothing is divided"));
+    assert!(
+        !baseline
+            .inline_comments
+            .iter()
+            .any(|c| c.comment_body.contains(&withdrawn.summary)),
+        "the withdrawn finding must not be published"
+    );
+    assert!(
+        baseline
+            .pr_summary
+            .notices
+            .iter()
+            .any(|n| n.contains("withdrew 1 finding")),
+        "{:?}",
+        baseline.pr_summary.notices
+    );
+
+    // The stage can be disabled (`--no-verify`): nothing is withdrawn.
+    let mut opts = crate::orchestrator::PipelineOptions::new("en", 0.80);
+    opts.stages.verify = false;
+    let unverified = orchestrator(settings(&server, "test-model"))
+        .run(DIFF, &opts)
+        .await
+        .unwrap();
+    assert!(unverified.pr_summary.withdrawn_findings.is_empty());
+    assert_eq!(
+        unverified.inline_comments.len(),
+        baseline.inline_comments.len() + 1
     );
 }

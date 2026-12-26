@@ -440,6 +440,7 @@ mod tests {
                 unanchored_findings: vec![],
                 engines: vec!["mock".into()],
                 usage: None,
+                withdrawn_findings: Vec::new(),
             },
             security_audit_passed: false,
             inline_comments: vec![InlineComment {

@@ -7,6 +7,9 @@ All notable changes to this project are documented here. The format follows
 ## [Unreleased]
 
 ### Added
+- Verification pass: after review and security, the model re-reads each of its own
+  findings against the diff and withdraws unsupported ones; withdrawn findings are listed
+  in the summary and the JSON (`stages.verify`, `--no-verify`).
 - Token usage per stage in the JSON output, the Markdown summary and the console, with an
   estimated cost when prices are configured; `llm.stage_models` routes stages to different
   models (cheap for triage, strong for security).

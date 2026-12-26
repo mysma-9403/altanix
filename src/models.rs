@@ -65,6 +65,32 @@ pub struct PrSummary {
     /// Tokens consumed by the model stages and, when prices are configured, the estimated cost.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub usage: Option<UsageReport>,
+    /// Model findings the verification pass could not confirm against the diff.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub withdrawn_findings: Vec<WithdrawnFinding>,
+}
+
+/// A model finding withdrawn by the verification pass, kept for transparency.
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
+pub struct WithdrawnFinding {
+    pub file_path: String,
+    pub line: usize,
+    pub category: CommentCategory,
+    pub severity: Severity,
+    pub summary: String,
+    pub reason: String,
+}
+
+/// One verdict of the verification pass.
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
+pub struct VerificationVerdict {
+    #[serde(deserialize_with = "lenient_usize")]
+    pub id: usize,
+    pub confirmed: bool,
+    #[serde(default)]
+    pub evidence_line: Option<u64>,
+    #[serde(default)]
+    pub reason: String,
 }
 
 /// Token usage of one model stage.

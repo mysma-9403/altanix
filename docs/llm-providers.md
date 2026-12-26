@@ -1,8 +1,10 @@
 # Models and providers
 
-Altanix works without a model. When one is configured, five stages ask it for
-structured JSON: triage, deep review, security audit, documentation and test
-generation. The deterministic analyzers run in every case.
+Altanix works without a model. When one is configured, six stages ask it for
+structured JSON: triage, deep review, security audit, documentation, test
+generation and a verification pass in which the model re-reads each of its own
+findings against the diff and withdraws the ones the diff does not support
+(`stages.verify`, `--no-verify`). The deterministic analyzers run in every case.
 
 ## Providers
 

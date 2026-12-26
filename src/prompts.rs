@@ -12,6 +12,7 @@ pub const DEEP_REVIEW: &str = "02_deep_review_prompt.md";
 pub const SECURITY_AUDIT: &str = "03_security_audit_prompt.md";
 pub const DOCS_GENERATOR: &str = "04_docs_generator_prompt.md";
 pub const TEST_GENERATOR: &str = "05_test_generator_prompt.md";
+pub const VERIFIER: &str = "06_verifier_prompt.md";
 
 const EMBEDDED: &[(&str, &str)] = &[
     (TRIAGE, include_str!("../prompts/01_triage_prompt.md")),
@@ -31,6 +32,7 @@ const EMBEDDED: &[(&str, &str)] = &[
         TEST_GENERATOR,
         include_str!("../prompts/05_test_generator_prompt.md"),
     ),
+    (VERIFIER, include_str!("../prompts/06_verifier_prompt.md")),
 ];
 
 /// Returns the embedded text of a prompt by file name.

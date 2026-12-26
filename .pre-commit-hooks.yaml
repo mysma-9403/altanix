@@ -1,0 +1,24 @@
+# Hooks for https://pre-commit.com. Add to .pre-commit-config.yaml:
+#
+#   repos:
+#     - repo: https://github.com/mysma-9403/altanix
+#       rev: v0.3.0
+#       hooks:
+#         - id: altanix
+#
+# Without a model key the deterministic analyzers run; export GEMINI_API_KEY or
+# LLM_BASE_URL to include the model stages in the hook.
+- id: altanix
+  name: Altanix review of staged changes
+  description: Taint, concurrency, secret and AI-slop analysis of the staged diff (needs the altanix binary on PATH).
+  entry: altanix scan --staged --no-publish --quiet --fail-on high
+  language: system
+  pass_filenames: false
+  stages: [pre-commit]
+- id: altanix-cargo
+  name: Altanix review of staged changes (built from source)
+  description: Same as `altanix`, but pre-commit builds the binary from this repository with cargo.
+  entry: altanix scan --staged --no-publish --quiet --fail-on high
+  language: rust
+  pass_filenames: false
+  stages: [pre-commit]

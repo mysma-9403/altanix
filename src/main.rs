@@ -39,6 +39,7 @@ mod gitlab;
 #[cfg(feature = "server")]
 mod landing;
 mod language;
+mod llm_cache;
 mod mcp_server;
 mod models;
 mod mutation_engine;
@@ -223,6 +224,10 @@ struct ReviewArgs {
     #[arg(long)]
     no_verify: bool,
 
+    /// Do not reuse cached model answers for identical prompts (ALTANIX_LLM_CACHE=0 does the same)
+    #[arg(long)]
+    no_cache: bool,
+
     /// JSON report path
     #[arg(
         short,
@@ -287,6 +292,7 @@ impl ReviewArgs {
         req.no_docs = self.no_docs;
         req.no_tests = self.no_tests;
         req.no_verify = self.no_verify;
+        req.no_cache = self.no_cache;
         req.output_json = self.output.clone();
         req.output_html = if self.no_html {
             None

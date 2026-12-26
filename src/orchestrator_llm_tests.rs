@@ -77,6 +77,8 @@ fn settings(server: &MockServer, model: &str) -> LlmSettings {
         stage_models: Default::default(),
         price_per_million_input: None,
         price_per_million_output: None,
+        cache_dir: None,
+        cache_ttl: std::time::Duration::from_secs(3600),
     }
 }
 
@@ -427,6 +429,8 @@ async fn falls_back_to_the_next_provider() {
         stage_models: Default::default(),
         price_per_million_input: None,
         price_per_million_output: None,
+        cache_dir: None,
+        cache_ttl: std::time::Duration::from_secs(3600),
     };
     let output = orchestrator(settings)
         .run_pipeline_with_options(DIFF, "en", 0.80)
@@ -500,6 +504,8 @@ async fn gemini_request_shape_and_fallback_models() {
         stage_models: Default::default(),
         price_per_million_input: None,
         price_per_million_output: None,
+        cache_dir: None,
+        cache_ttl: std::time::Duration::from_secs(3600),
     };
     let output = orchestrator(settings)
         .run_pipeline_with_options(DIFF, "en", 0.80)
@@ -685,6 +691,8 @@ async fn gemini_requests_carry_a_response_schema() {
         stage_models: Default::default(),
         price_per_million_input: None,
         price_per_million_output: None,
+        cache_dir: None,
+        cache_ttl: std::time::Duration::from_secs(3600),
     };
     let output = orchestrator(settings)
         .run_pipeline_with_options(DIFF, "en", 0.80)
@@ -807,4 +815,55 @@ async fn verification_pass_withdraws_findings_the_diff_does_not_support() {
         unverified.inline_comments.len(),
         baseline.inline_comments.len() + 1
     );
+}
+
+#[tokio::test]
+async fn identical_prompts_are_served_from_the_disk_cache_across_runs() {
+    let server =
+        MockServer::with_responder(|req, _| openai_answer(canned(stage_of(&openai_prompt(req)))))
+            .await;
+    let dir = tempfile::tempdir().unwrap();
+    let mut settings = settings(&server, "test-model");
+    settings.cache_dir = Some(dir.path().join("llm"));
+
+    let first = orchestrator(settings.clone())
+        .run_pipeline_with_options(DIFF, "en", 0.80)
+        .await
+        .unwrap();
+    assert_eq!(server.request_count(), 6);
+    assert!(
+        !first
+            .pr_summary
+            .engines
+            .iter()
+            .any(|e| e.contains("(cached)"))
+    );
+
+    // A new orchestrator (new process in real life) with the same cache directory.
+    let second = orchestrator(settings.clone())
+        .run_pipeline_with_options(DIFF, "en", 0.80)
+        .await
+        .unwrap();
+    assert_eq!(server.request_count(), 6, "no new provider calls");
+    assert!(
+        second
+            .pr_summary
+            .engines
+            .iter()
+            .any(|e| e.contains("(cached)")),
+        "{:?}",
+        second.pr_summary.engines
+    );
+    assert_eq!(first.inline_comments.len(), second.inline_comments.len());
+
+    // A different model identity does not reuse the answers.
+    let mut other = settings.clone();
+    other
+        .stage_models
+        .insert("review".into(), "other-model".into());
+    orchestrator(other)
+        .run_pipeline_with_options(DIFF, "en", 0.80)
+        .await
+        .unwrap();
+    assert!(server.request_count() > 6);
 }

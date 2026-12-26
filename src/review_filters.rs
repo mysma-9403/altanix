@@ -444,6 +444,80 @@ impl LineIndex {
     }
 }
 
+/// True for paths that hold tests or specs in the common layouts.
+pub fn is_test_path(path: &str) -> bool {
+    let p = path.to_ascii_lowercase();
+    let name = p.rsplit('/').next().unwrap_or(&p);
+    p.starts_with("test/")
+        || p.starts_with("tests/")
+        || p.starts_with("spec/")
+        || p.contains("/test/")
+        || p.contains("/tests/")
+        || p.contains("/__tests__/")
+        || p.contains("/spec/")
+        || p.contains("/testing/")
+        || p.contains("/androidtest/")
+        || name.starts_with("test_")
+        || name.ends_with("_test.go")
+        || name.ends_with("_test.py")
+        || name.ends_with("_test.rs")
+        || name.ends_with("_spec.rb")
+        || name.ends_with("test.java")
+        || name.ends_with("tests.java")
+        || name.ends_with("test.kt")
+        || name.ends_with("tests.cs")
+        || name.ends_with("test.cs")
+        || name.ends_with("test.php")
+        || name.contains(".test.")
+        || name.contains(".spec.")
+}
+
+/// Extensions of files that carry behaviour worth testing.
+fn is_source_path(path: &str) -> bool {
+    let ext = path.rsplit('.').next().unwrap_or("").to_ascii_lowercase();
+    matches!(
+        ext.as_str(),
+        "rs" | "py"
+            | "js"
+            | "jsx"
+            | "ts"
+            | "tsx"
+            | "go"
+            | "java"
+            | "kt"
+            | "kts"
+            | "cs"
+            | "php"
+            | "rb"
+            | "cpp"
+            | "cc"
+            | "c"
+            | "swift"
+            | "dart"
+            | "scala"
+    )
+}
+
+/// Minimum number of added source lines before the missing-tests notice fires.
+pub const TEST_GAP_MIN_ADDED_LINES: usize = 30;
+
+/// A notice when a change adds a meaningful amount of source code and touches
+/// no test file at all. Deterministic, language-agnostic, never a finding.
+pub fn test_gap_notice(files: &[FileDiff]) -> Option<String> {
+    if files.iter().any(|f| is_test_path(&f.new_path)) {
+        return None;
+    }
+    let (count, added) = files
+        .iter()
+        .filter(|f| !f.is_deleted && is_source_path(&f.new_path))
+        .fold((0usize, 0usize), |(c, a), f| (c + 1, a + f.added_lines()));
+    (added >= TEST_GAP_MIN_ADDED_LINES).then(|| {
+        format!(
+            "{added} line(s) were added across {count} source file(s) without touching any test file; consider covering the new behaviour."
+        )
+    })
+}
+
 /// Normalizes a path reported by a model or taken from a diff header.
 pub fn normalize_path(raw: &str) -> String {
     let mut path = raw.trim().replace('\\', "/");
@@ -567,6 +641,37 @@ pub fn anchor_all(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn test_gap_notice_fires_only_for_untested_source_changes() {
+        fn diff(path: &str, lines: usize) -> String {
+            let body: String = (0..lines).map(|i| format!("+let x{i} = {i};\n")).collect();
+            format!(
+                "diff --git a/{path} b/{path}\n--- a/{path}\n+++ b/{path}\n@@ -0,0 +1,{lines} @@\n{body}"
+            )
+        }
+        let big = crate::diff_parser::DiffParser::parse(&diff("src/service.rs", 40));
+        assert!(test_gap_notice(&big).unwrap().contains("40 line(s)"));
+        let small = crate::diff_parser::DiffParser::parse(&diff("src/service.rs", 10));
+        assert!(
+            test_gap_notice(&small).is_none(),
+            "small changes stay quiet"
+        );
+        let with_tests = crate::diff_parser::DiffParser::parse(&format!(
+            "{}{}",
+            diff("src/service.rs", 40),
+            diff("tests/service_test.rs", 5)
+        ));
+        assert!(test_gap_notice(&with_tests).is_none());
+        let docs_only = crate::diff_parser::DiffParser::parse(&diff("README.md", 80));
+        assert!(test_gap_notice(&docs_only).is_none());
+        assert!(is_test_path("app/__tests__/x.test.ts") && is_test_path("pkg/a_test.go"));
+        assert!(
+            is_test_path("src/main/test/java/AppTest.java")
+                && is_test_path("spec/models/user_spec.rb")
+        );
+        assert!(!is_test_path("src/testimonials.rs") && !is_test_path("src/contest.rs"));
+    }
     use crate::models::{CommentCategory, FindingSource, Severity};
 
     const SAMPLE_DIFF: &str = r#"diff --git a/src/auth.rs b/src/auth.rs

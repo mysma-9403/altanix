@@ -71,6 +71,13 @@ Set `GEMINI_BASE_URL` to route requests through a gateway or proxy.
 - **Anchoring.** Line numbers in model findings are checked against the diff;
   see the README for the snapping and demotion rules.
 
+## Answer cache
+
+Validated answers are cached on disk (`ALTANIX_CACHE_DIR/llm`, 7 days) under
+a hash of the exact prompt, schema and model. Re-running a review on the same
+commit, or re-triggering a CI job, costs nothing and lists the engine as
+`model (cached)`. Disable with `--no-cache` or `ALTANIX_LLM_CACHE=0`.
+
 ## Usage and cost
 
 Every review reports the tokens each stage consumed (`pr_summary.usage` in the

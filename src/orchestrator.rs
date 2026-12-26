@@ -103,7 +103,13 @@ pub struct LlmSettings {
     /// USD per million input / output tokens, for the cost estimate in the summary.
     pub price_per_million_input: Option<f64>,
     pub price_per_million_output: Option<f64>,
+    /// Directory of the disk cache for model answers; `None` disables it.
+    pub cache_dir: Option<PathBuf>,
+    pub cache_ttl: Duration,
 }
+
+/// Default lifetime of a cached model answer.
+pub const DEFAULT_LLM_CACHE_TTL: Duration = Duration::from_secs(7 * 24 * 3600);
 
 /// Stage identifier used for model routing and usage reporting.
 pub fn stage_id(prompt_name: &str) -> &'static str {
@@ -131,6 +137,8 @@ impl Default for LlmSettings {
             stage_models: HashMap::new(),
             price_per_million_input: None,
             price_per_million_output: None,
+            cache_dir: None,
+            cache_ttl: DEFAULT_LLM_CACHE_TTL,
         }
     }
 }
@@ -199,6 +207,8 @@ impl LlmSettings {
             stage_models: HashMap::new(),
             price_per_million_input: None,
             price_per_million_output: None,
+            cache_dir: None,
+            cache_ttl: DEFAULT_LLM_CACHE_TTL,
         }
     }
 }
@@ -1427,6 +1437,9 @@ impl ReviewOrchestrator {
         let static_findings =
             crate::static_findings::dedup_against(&all_comments, static_candidates);
         all_comments.extend(static_findings);
+        if let Some(gap) = review_filters::test_gap_notice(&files) {
+            notices.push(gap);
+        }
 
         // 9. Anchor every finding to a line that exists in the diff.
         let line_index = LineIndex::build(&files);
@@ -1865,6 +1878,40 @@ impl ReviewOrchestrator {
 
         let schema = crate::schemas::for_prompt(prompt_name);
         let schema = schema.as_ref();
+        let cache = self
+            .llm
+            .cache_dir
+            .as_ref()
+            .map(|dir| crate::llm_cache::LlmCache::new(dir.clone(), self.llm.cache_ttl));
+        let cache_key = cache.as_ref().map(|_| {
+            let identity: Vec<String> = self.llm.providers.iter().map(|p| p.label()).collect();
+            crate::llm_cache::LlmCache::key(&[
+                &combined_prompt,
+                schema.map(|s| s.name).unwrap_or(""),
+                &identity.join("|"),
+                ctx.model_override.unwrap_or(""),
+                stage_model.unwrap_or(""),
+            ])
+        });
+        if let (Some(cache), Some(key)) = (&cache, &cache_key)
+            && let Some(hit) = cache.get(key)
+        {
+            info!(
+                stage = stage_id(prompt_name),
+                "model answer served from the disk cache"
+            );
+            return Ok(LlmAnswer {
+                json: hit.json,
+                engine: format!("{} (cached)", hit.engine),
+                usage: TokenUsage::default(),
+                requests: 0,
+            });
+        }
+        let remember = |json: &str, engine: &str| {
+            if let (Some(cache), Some(key)) = (&cache, &cache_key) {
+                cache.put(key, json, engine);
+            }
+        };
         let mut errors: Vec<String> = Vec::new();
         for provider in &self.llm.providers {
             match provider {
@@ -1907,6 +1954,7 @@ impl ReviewOrchestrator {
                             .await
                         {
                             Ok((json, usage, requests)) => {
+                                remember(&json, cand);
                                 return Ok(LlmAnswer {
                                     json,
                                     engine: cand.to_string(),
@@ -1947,6 +1995,7 @@ impl ReviewOrchestrator {
                         .await
                     {
                         Ok((json, usage, requests)) => {
+                            remember(&json, &label);
                             return Ok(LlmAnswer {
                                 json,
                                 engine: label,

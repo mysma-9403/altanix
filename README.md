@@ -253,6 +253,22 @@ webhook server with a review queue, per-installation settings and a `@bot
 learn: rule` command that stores repository rules. It is not needed for the
 CLI or the action. See [docs/self-hosting.md](docs/self-hosting.md).
 
+## Pre-commit hook
+
+Review the staged diff before every commit with [pre-commit](https://pre-commit.com):
+
+```yaml
+repos:
+  - repo: https://github.com/mysma-9403/altanix
+    rev: v0.3.0
+    hooks:
+      - id: altanix          # uses the altanix binary on PATH
+      # - id: altanix-cargo  # or let pre-commit build it with cargo
+```
+
+Without a model key the hook runs the deterministic analyzers only and fails
+the commit on HIGH or CRITICAL findings.
+
 ## Status and limits
 
 - The deterministic analyzers are pattern-based and explainable, not full

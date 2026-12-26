@@ -7,6 +7,11 @@ All notable changes to this project are documented here. The format follows
 ## [Unreleased]
 
 ### Added
+- Disk cache of model answers keyed by prompt, schema and model (`--no-cache`,
+  `ALTANIX_LLM_CACHE=0`): re-runs on the same commit make no provider calls.
+- A notice when a change adds 30+ source lines without touching any test file.
+- `.pre-commit-hooks.yaml`: `altanix` (binary on PATH) and `altanix-cargo` (built by
+  pre-commit) hooks that review the staged diff.
 - Inline suppressions (`altanix-ignore`, `altanix-ignore: CWE-89, SECURITY`,
   `altanix-ignore-next-line -- reason`) and a baseline file (`--update-baseline`,
   `--baseline`, `baseline:` in `.altanix.yml`) for adopting Altanix in existing repositories;

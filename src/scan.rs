@@ -75,6 +75,7 @@ pub struct ScanRequest {
     pub no_docs: bool,
     pub no_tests: bool,
     pub no_verify: bool,
+    pub no_cache: bool,
     pub quiet: bool,
     pub format: OutputFormat,
     pub title: Option<String>,
@@ -114,6 +115,7 @@ impl ScanRequest {
             no_docs: false,
             no_tests: false,
             no_verify: false,
+            no_cache: false,
             quiet: false,
             format: OutputFormat::Text,
             title: None,
@@ -359,6 +361,15 @@ pub fn resolve(req: &ScanRequest, file: &FileConfig) -> Result<Resolved> {
             price_per_million_output: env_non_empty("ALTANIX_PRICE_PER_MILLION_OUTPUT")
                 .and_then(|v| v.parse().ok())
                 .or(file.llm.price_per_million_output_tokens),
+            cache_dir: if req.no_cache
+                || req.mock
+                || env_non_empty("ALTANIX_LLM_CACHE").as_deref() == Some("0")
+            {
+                None
+            } else {
+                Some(crate::paths::cache_dir().join("llm"))
+            },
+            cache_ttl: crate::orchestrator::DEFAULT_LLM_CACHE_TTL,
         },
     })
 }

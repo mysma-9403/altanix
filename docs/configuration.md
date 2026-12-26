@@ -43,7 +43,8 @@ are ignored but reported as warnings, with a hint when a known key is close
 | `GITHUB_REPOSITORY`, `GITHUB_BASE_REF`, `GITHUB_REF` | Set by GitHub Actions; used to find the repository, base branch and pull request number. |
 | `GITHUB_API_URL` | GitHub Enterprise Server API endpoint (set automatically on GHES runners). |
 | `GEMINI_BASE_URL` | Alternative Gemini API root (a proxy or gateway); default `https://generativelanguage.googleapis.com`. |
-| `ALTANIX_CACHE_DIR` | Where repository graph snapshots and learned rules are cached (default: platform cache directory). |
+| `ALTANIX_CACHE_DIR` | Where repository graph snapshots, learned rules and cached model answers are kept (default: platform cache directory). |
+| `ALTANIX_LLM_CACHE` | `0` disables the disk cache of model answers (also `--no-cache`); identical prompts are otherwise answered from the cache for 7 days. |
 | `ALTANIX_PROMPTS_DIR` | Directory with prompt overrides; files are named like the embedded prompts (`01_triage_prompt.md`, …). |
 | `RUST_LOG` | Log filter, e.g. `altanix=debug`. `-v` / `-q` adjust the default. |
 

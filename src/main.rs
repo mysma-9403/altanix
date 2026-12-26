@@ -64,6 +64,7 @@ mod report;
 mod review_filters;
 mod sarif;
 mod scan;
+mod schemas;
 #[allow(dead_code)]
 // library-like module; parts are used only by the `server` feature or by embedders
 mod semantic_graph;

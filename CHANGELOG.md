@@ -7,6 +7,9 @@ All notable changes to this project are documented here. The format follows
 ## [Unreleased]
 
 ### Added
+- Schema-guided model output: each stage's JSON schema is sent as Gemini `responseSchema`
+  or OpenAI-compatible `response_format: json_schema`, with automatic fallback to plain
+  JSON mode for endpoints that reject it.
 - End-to-end tests of the LLM path against a scripted HTTP server: retries with
   `Retry-After`, JSON repair, schema rejection, provider fallback, anchoring and
   the no-fabrication guarantee; GitHub publishing tests for 422/403 fallbacks and

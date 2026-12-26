@@ -362,6 +362,9 @@ pub struct ReviewOrchestrator {
     diff_cache: Arc<tokio::sync::RwLock<HashMap<String, PullRequestReviewOutput>>>,
     /// Where whole-repository graph snapshots are cached. `None` keeps the graph in memory only.
     graph_storage_dir: Option<PathBuf>,
+    /// Set once an endpoint rejected schema-guided output; later calls use plain JSON mode.
+    openai_schema_unsupported: Arc<std::sync::atomic::AtomicBool>,
+    gemini_schema_unsupported: Arc<std::sync::atomic::AtomicBool>,
 }
 
 impl ReviewOrchestrator {
@@ -389,6 +392,8 @@ impl ReviewOrchestrator {
             data_flywheel: None,
             repo_memory: None,
             diff_cache: Arc::new(tokio::sync::RwLock::new(HashMap::new())),
+            openai_schema_unsupported: Arc::new(std::sync::atomic::AtomicBool::new(false)),
+            gemini_schema_unsupported: Arc::new(std::sync::atomic::AtomicBool::new(false)),
             graph_storage_dir: Some(crate::paths::repo_graphs_dir()),
         }
     }
@@ -1614,6 +1619,8 @@ impl ReviewOrchestrator {
             "{prompt_text}\n\n[OUTPUT LANGUAGE]: {directive}\n\n---\nINPUT TO ANALYZE:\n{UNTRUSTED_INPUT_NOTICE}\n<<<BEGIN UNTRUSTED INPUT>>>\n{input}\n<<<END UNTRUSTED INPUT>>>"
         );
 
+        let schema = crate::schemas::for_prompt(prompt_name);
+        let schema = schema.as_ref();
         let mut errors: Vec<String> = Vec::new();
         for provider in &self.llm.providers {
             match provider {
@@ -1646,7 +1653,10 @@ impl ReviewOrchestrator {
                             key,
                             base_url,
                         };
-                        match self.attempt(&label, &target, &combined_prompt).await {
+                        match self
+                            .attempt(&label, &target, &combined_prompt, schema)
+                            .await
+                        {
                             Ok(json) => return Ok((json, cand.to_string())),
                             Err(e) => errors.push(e),
                         }
@@ -1671,7 +1681,10 @@ impl ReviewOrchestrator {
                         model,
                         api_key: api_key.as_deref(),
                     };
-                    match self.attempt(&label, &target, &combined_prompt).await {
+                    match self
+                        .attempt(&label, &target, &combined_prompt, schema)
+                        .await
+                    {
                         Ok(json) => return Ok((json, label)),
                         Err(e) => errors.push(e),
                     }
@@ -1687,25 +1700,53 @@ impl ReviewOrchestrator {
         label: &str,
         target: &Target<'_>,
         prompt: &str,
+        schema: Option<&crate::schemas::StageSchema>,
     ) -> Result<String, String> {
         let text = self
-            .with_retries(label, || self.request(target, prompt))
+            .with_retries(label, || self.request(target, prompt, schema))
             .await?;
-        self.ensure_json(label, text, prompt, target).await
+        self.ensure_json(label, text, prompt, target, schema).await
     }
 
-    async fn request(&self, target: &Target<'_>, prompt: &str) -> RequestOutcome {
+    async fn request(
+        &self,
+        target: &Target<'_>,
+        prompt: &str,
+        schema: Option<&crate::schemas::StageSchema>,
+    ) -> RequestOutcome {
         match target {
             Target::Gemini {
                 model,
                 key,
                 base_url,
-            } => self.gemini_request(base_url, model, key, prompt).await,
+            } => {
+                self.gemini_request(base_url, model, key, prompt, schema)
+                    .await
+            }
             Target::OpenAi {
                 endpoint,
                 model,
                 api_key,
-            } => self.openai_request(endpoint, model, *api_key, prompt).await,
+            } => {
+                self.openai_request(endpoint, model, *api_key, prompt, schema)
+                    .await
+            }
+        }
+    }
+
+    /// True when a 400 answer complains about the schema parameter itself,
+    /// i.e. the endpoint does not support schema-guided output.
+    fn rejects_schema(outcome: &RequestOutcome) -> bool {
+        match outcome {
+            RequestOutcome::Fatal(message) if message.starts_with("HTTP 400") => {
+                let lower = message.to_ascii_lowercase();
+                lower.contains("schema")
+                    || lower.contains("response_format")
+                    || lower.contains("responseschema")
+                    || lower.contains("unknown name")
+                    || lower.contains("invalid json payload")
+            }
+            _ => false,
         }
     }
 
@@ -1716,6 +1757,7 @@ impl ReviewOrchestrator {
         text: String,
         original_prompt: &str,
         target: &Target<'_>,
+        schema: Option<&crate::schemas::StageSchema>,
     ) -> Result<String, String> {
         match validate_json_object(&text) {
             Ok(json) => Ok(json),
@@ -1727,7 +1769,7 @@ impl ReviewOrchestrator {
                 );
                 let repaired = self
                     .with_retries(&format!("{label} (JSON repair)"), || {
-                        self.request(target, &repair_prompt)
+                        self.request(target, &repair_prompt, schema)
                     })
                     .await?;
                 validate_json_object(&repaired)
@@ -1771,29 +1813,59 @@ impl ReviewOrchestrator {
         model: &str,
         key: &str,
         prompt: &str,
+        schema: Option<&crate::schemas::StageSchema>,
     ) -> RequestOutcome {
+        use std::sync::atomic::Ordering;
         let url = format!(
             "{}/v1beta/models/{model}:generateContent",
             base_url.trim_end_matches('/')
         );
+        let use_schema =
+            schema.is_some() && !self.gemini_schema_unsupported.load(Ordering::Relaxed);
+        let mut generation_config = serde_json::json!({
+            "responseMimeType": "application/json",
+            "temperature": 0.2
+        });
+        if use_schema && let Some(s) = schema {
+            generation_config["responseSchema"] = crate::schemas::to_gemini(&s.schema);
+        }
         let payload = serde_json::json!({
             "contents": [{ "role": "user", "parts": [{ "text": prompt }] }],
-            "generationConfig": { "responseMimeType": "application/json", "temperature": 0.2 }
+            "generationConfig": generation_config
         });
-        debug!(model, "sending request to Gemini");
-        let response = self
-            .http_client
-            .post(&url)
-            .header("x-goog-api-key", key)
-            .json(&payload)
-            .send()
-            .await;
-        Self::classify_response(response, |json| {
-            json["candidates"][0]["content"]["parts"][0]["text"]
-                .as_str()
-                .map(str::to_string)
-        })
-        .await
+        debug!(model, schema = use_schema, "sending request to Gemini");
+        // Only `Copy` captures, so the closure can be called twice (schema fallback).
+        let url = url.as_str();
+        let send = |payload: serde_json::Value| async move {
+            let response = self
+                .http_client
+                .post(url)
+                .header("x-goog-api-key", key)
+                .json(&payload)
+                .send()
+                .await;
+            Self::classify_response(response, |json| {
+                json["candidates"][0]["content"]["parts"][0]["text"]
+                    .as_str()
+                    .map(str::to_string)
+            })
+            .await
+        };
+        let outcome = send(payload.clone()).await;
+        if use_schema && Self::rejects_schema(&outcome) {
+            warn!(
+                model,
+                "Gemini rejected the response schema; falling back to plain JSON mode"
+            );
+            self.gemini_schema_unsupported
+                .store(true, Ordering::Relaxed);
+            let mut plain = payload;
+            plain["generationConfig"]
+                .as_object_mut()
+                .map(|cfg| cfg.remove("responseSchema"));
+            return send(plain).await;
+        }
+        outcome
     }
 
     async fn openai_request(
@@ -1802,7 +1874,18 @@ impl ReviewOrchestrator {
         model: &str,
         api_key: Option<&str>,
         prompt: &str,
+        schema: Option<&crate::schemas::StageSchema>,
     ) -> RequestOutcome {
+        use std::sync::atomic::Ordering;
+        let use_schema =
+            schema.is_some() && !self.openai_schema_unsupported.load(Ordering::Relaxed);
+        let response_format = match schema {
+            Some(s) if use_schema => serde_json::json!({
+                "type": "json_schema",
+                "json_schema": { "name": s.name, "schema": s.schema }
+            }),
+            _ => serde_json::json!({ "type": "json_object" }),
+        };
         let payload = serde_json::json!({
             "model": model,
             "messages": [
@@ -1810,22 +1893,39 @@ impl ReviewOrchestrator {
                 { "role": "user", "content": prompt }
             ],
             "temperature": 0.2,
-            "response_format": { "type": "json_object" }
+            "response_format": response_format
         });
-        let mut request = self.http_client.post(endpoint).json(&payload);
-        if let Some(key) = api_key {
-            request = request.bearer_auth(key);
-        }
         debug!(
             endpoint,
-            model, "sending request to OpenAI-compatible endpoint"
+            model,
+            schema = use_schema,
+            "sending request to OpenAI-compatible endpoint"
         );
-        Self::classify_response(request.send().await, |json| {
-            json["choices"][0]["message"]["content"]
-                .as_str()
-                .map(str::to_string)
-        })
-        .await
+        let send = |payload: serde_json::Value| async move {
+            let mut request = self.http_client.post(endpoint).json(&payload);
+            if let Some(key) = api_key {
+                request = request.bearer_auth(key);
+            }
+            Self::classify_response(request.send().await, |json| {
+                json["choices"][0]["message"]["content"]
+                    .as_str()
+                    .map(str::to_string)
+            })
+            .await
+        };
+        let outcome = send(payload.clone()).await;
+        if use_schema && Self::rejects_schema(&outcome) {
+            warn!(
+                endpoint,
+                "endpoint rejected response_format json_schema; falling back to json_object"
+            );
+            self.openai_schema_unsupported
+                .store(true, Ordering::Relaxed);
+            let mut plain = payload;
+            plain["response_format"] = serde_json::json!({ "type": "json_object" });
+            return send(plain).await;
+        }
+        outcome
     }
 
     async fn classify_response<F>(

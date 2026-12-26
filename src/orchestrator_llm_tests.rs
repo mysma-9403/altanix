@@ -106,6 +106,21 @@ async fn happy_path_normalises_anchors_and_filters_model_findings() {
     let first = &server.requests()[0];
     assert_eq!(first.header("authorization"), Some("Bearer test-key"));
     assert_eq!(first.json()["model"], "test-model");
+    for req in server.requests() {
+        let body = req.json();
+        assert_eq!(body["response_format"]["type"], "json_schema", "{body}");
+        assert!(
+            body["response_format"]["json_schema"]["name"]
+                .as_str()
+                .is_some_and(|n| n.starts_with("altanix_"))
+        );
+        if stage_of(&openai_prompt(&req)) == "review" {
+            assert!(
+                body["response_format"]["json_schema"]["schema"]["properties"]["comments"]
+                    .is_object()
+            );
+        }
+    }
     assert!(
         output
             .pr_summary
@@ -572,4 +587,85 @@ async fn secrets_are_masked_and_the_input_is_framed_as_untrusted() {
             .map(|c| &c.reasoning_chain)
             .collect::<Vec<_>>()
     );
+}
+
+#[tokio::test]
+async fn json_schema_mode_falls_back_to_json_object_when_rejected() {
+    let server = MockServer::with_responder(|req, _| {
+        let body = req.json();
+        if body["response_format"]["type"] == "json_schema" {
+            return MockResponse::json(
+                400,
+                r#"{"error":{"message":"Invalid parameter: 'response_format' of type 'json_schema' is not supported by this model","type":"invalid_request_error"}}"#,
+            );
+        }
+        openai_answer(canned(stage_of(&openai_prompt(req))))
+    })
+    .await;
+    let output = orchestrator(settings(&server, "test-model"))
+        .run_pipeline_with_options(DIFF, "en", 0.80)
+        .await
+        .unwrap();
+
+    let requests = server.requests();
+    let rejected = requests
+        .iter()
+        .filter(|r| r.json()["response_format"]["type"] == "json_schema")
+        .count();
+    let plain = requests
+        .iter()
+        .filter(|r| r.json()["response_format"]["type"] == "json_object")
+        .count();
+    assert_eq!(
+        plain,
+        5,
+        "every stage completed in plain JSON mode: {}",
+        requests.len()
+    );
+    assert!(
+        (1..=3).contains(&rejected),
+        "the schema is dropped after the first rejection (concurrent stages may each see one): {rejected}"
+    );
+    assert!(!output.inline_comments.is_empty());
+    assert!(
+        !output
+            .pr_summary
+            .notices
+            .iter()
+            .any(|n| n.contains("unavailable")),
+        "{:?}",
+        output.pr_summary.notices
+    );
+}
+
+#[tokio::test]
+async fn gemini_requests_carry_a_response_schema() {
+    let server = MockServer::with_responder(|req, _| {
+        let body = req.json();
+        let cfg = &body["generationConfig"];
+        assert_eq!(cfg["responseMimeType"], "application/json");
+        assert_eq!(cfg["responseSchema"]["type"], "OBJECT", "{body}");
+        let text = body["contents"][0]["parts"][0]["text"]
+            .as_str()
+            .unwrap_or_default()
+            .to_string();
+        gemini_answer(canned(stage_of(&text)))
+    })
+    .await;
+    let settings = LlmSettings {
+        providers: vec![LlmProvider::Gemini {
+            api_key: "k".to_string(),
+            model: "gemini-test".to_string(),
+            base_url: server.base_url.clone(),
+        }],
+        timeout: std::time::Duration::from_secs(5),
+        max_attempts: 2,
+        retry_backoff: std::time::Duration::from_millis(5),
+    };
+    let output = orchestrator(settings)
+        .run_pipeline_with_options(DIFF, "en", 0.80)
+        .await
+        .unwrap();
+    assert_eq!(server.request_count(), 5);
+    assert!(!output.inline_comments.is_empty());
 }

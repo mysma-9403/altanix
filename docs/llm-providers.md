@@ -52,6 +52,10 @@ Set `GEMINI_BASE_URL` to route requests through a gateway or proxy.
 - **Timeouts and retries.** 90 seconds per request (`ALTANIX_LLM_TIMEOUT_SECS`),
   three attempts with exponential backoff and jitter on network errors and on
   HTTP 408/425/429/5xx. 4xx errors other than those fail the provider at once.
+- **Schema-guided output.** Every stage sends its JSON schema to the provider
+  (Gemini `responseSchema`, OpenAI-compatible `response_format` of type
+  `json_schema`). An endpoint that rejects the parameter with HTTP 400 is
+  switched to plain JSON mode for the rest of the run.
 - **JSON validation.** The answer must be one JSON object. Markdown fences and
   surrounding prose are stripped; if the result is still invalid the model is
   asked once to repair its own answer.

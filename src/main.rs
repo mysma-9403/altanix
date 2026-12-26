@@ -73,6 +73,9 @@ mod semver_guard;
 mod server;
 mod static_findings;
 mod suggestion_validator;
+#[allow(dead_code)]
+// Runner-side syntax check of code suggestions; wired into the scan step.
+mod suggestion_verifier;
 mod summary;
 mod symbol_graph;
 #[allow(dead_code)]
@@ -81,6 +84,9 @@ mod syntax;
 mod taint_analysis;
 #[cfg(feature = "server")]
 mod tenant;
+#[allow(dead_code)]
+// Opt-in execution of generated tests inside the checkout.
+mod test_runner;
 #[cfg(test)]
 mod test_support;
 #[cfg(feature = "server")]

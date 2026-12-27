@@ -134,6 +134,11 @@ requests from forks receive no secrets and a read-only token: the review then
 runs with the deterministic analyzers and lands in the job summary. See
 [docs/github-action.md](docs/github-action.md) for every input and output.
 
+Once `issue_comment` is among the triggers, `/altanix review`, `/altanix ask
+<question>` and `/altanix describe` work from pull request comments; `labels`,
+`approve_on_clean`, `update_pr_description` and `skip_draft` inputs cover the
+usual bot conveniences. See [docs/github-action.md](docs/github-action.md).
+
 ## What Altanix checks
 
 | Engine | Source tag | Examples |

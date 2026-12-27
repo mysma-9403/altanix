@@ -38,6 +38,20 @@ export LLM_MODEL=gpt-4.1-mini
 export LLM_API_KEY=sk-...
 ```
 
+Known-good OpenAI-compatible endpoints (set `LLM_BASE_URL`, `LLM_MODEL`, `LLM_API_KEY`):
+
+| Provider | `LLM_BASE_URL` | Notes |
+| --- | --- | --- |
+| OpenAI | `https://api.openai.com/v1` | `gpt-4.1-mini`, `gpt-4.1`, `o4-mini` … |
+| Anthropic (Claude) | `https://api.anthropic.com/v1` | OpenAI SDK compatibility endpoint; model names like `claude-sonnet-4-5` |
+| Azure OpenAI | `https://<resource>.openai.azure.com/openai/deployments/<deployment>/chat/completions?api-version=2024-10-21` | authenticated with the `api-key` header automatically; the deployment name is the model |
+| OpenRouter | `https://openrouter.ai/api/v1` | any routed model, e.g. `anthropic/claude-sonnet-4.5` |
+| Groq | `https://api.groq.com/openai/v1` | `llama-3.3-70b-versatile` … |
+| Mistral | `https://api.mistral.ai/v1` | `mistral-large-latest`, `codestral-latest` |
+| DeepSeek | `https://api.deepseek.com/v1` | `deepseek-chat` |
+| Together | `https://api.together.xyz/v1` | open-weight models |
+| Ollama / vLLM / LM Studio / LiteLLM | `http://localhost:11434/v1` and similar | local or self-hosted, no key needed |
+
 When both an OpenAI-compatible endpoint and a Gemini key are configured, the
 endpoint is tried first and Gemini is the fallback. Use `--llm-provider` to
 force one of them.

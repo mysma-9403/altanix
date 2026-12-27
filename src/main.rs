@@ -16,6 +16,8 @@ mod autonomous_fix;
 #[cfg(feature = "server")]
 mod benchmark_suite;
 mod ci_output;
+/// GitLab Code Quality report export.
+mod code_quality;
 mod compliance;
 mod config;
 mod conventions_guard;
@@ -48,6 +50,9 @@ mod orchestrator;
 #[cfg(test)]
 mod orchestrator_llm_tests;
 mod paths;
+/// Deterministic pull request hygiene checks (size, title, description, binaries, changelog).
+mod pr_checks;
+mod pr_command;
 mod prompts;
 #[allow(dead_code)]
 // library-like module; parts are used only by the `server` feature or by embedders
@@ -64,6 +69,8 @@ mod repo_memory;
 mod report;
 mod review_filters;
 mod sarif;
+/// Import of third-party SARIF results into the review.
+mod sarif_import;
 mod scan;
 mod schemas;
 #[allow(dead_code)]
@@ -234,6 +241,18 @@ struct ReviewArgs {
     #[arg(long)]
     run_generated_tests: bool,
 
+    /// Review profile: strict (confidence 0.70), balanced (0.80) or relaxed (0.90, at most 10 comments)
+    #[arg(long, value_name = "PROFILE", env = "ALTANIX_PROFILE")]
+    profile: Option<String>,
+
+    /// Import findings from a SARIF 2.1.0 file produced by another tool (repeatable)
+    #[arg(long = "import-sarif", value_name = "FILE")]
+    import_sarif: Vec<std::path::PathBuf>,
+
+    /// Write a GitLab Code Quality report (JSON) for merge request widgets
+    #[arg(long, value_name = "FILE")]
+    code_quality_output: Option<std::path::PathBuf>,
+
     /// JSON report path
     #[arg(
         short,
@@ -301,6 +320,9 @@ impl ReviewArgs {
         req.no_cache = self.no_cache;
         req.no_incremental = self.no_incremental;
         req.run_generated_tests = self.run_generated_tests;
+        req.profile = self.profile.clone();
+        req.import_sarif = self.import_sarif.clone();
+        req.output_code_quality = self.code_quality_output.clone();
         req.output_json = self.output.clone();
         req.output_html = if self.no_html {
             None
@@ -422,6 +444,17 @@ enum Commands {
     },
 
     /// Review a GitLab merge request (gitlab.com or self-hosted)
+    /// Handle a `/altanix …` command from a pull request comment (GitHub Actions `issue_comment` event)
+    PrCommand {
+        /// Event payload (default: $GITHUB_EVENT_PATH)
+        #[arg(long, value_name = "FILE")]
+        event_file: Option<PathBuf>,
+
+        /// GitHub token (default: $GITHUB_TOKEN)
+        #[arg(long, env = "GITHUB_TOKEN", hide_env_values = true)]
+        github_token: Option<String>,
+    },
+
     ReviewMr {
         /// Project id or URL-encoded path (group/repo)
         #[arg(long)]
@@ -805,6 +838,14 @@ async fn run() -> Result<ExitCode> {
             req.title = Some(format!("{owner}/{repo}#{pr}"));
             let outcome = Box::pin(scan::run_scan(req)).await?;
             Ok(ExitCode::from(outcome.exit_code() as u8))
+        }
+
+        Commands::PrCommand {
+            event_file,
+            github_token,
+        } => {
+            let code = Box::pin(pr_command::run(cwd, event_file, github_token, cli.quiet)).await?;
+            Ok(ExitCode::from(code as u8))
         }
 
         Commands::ReviewMr {

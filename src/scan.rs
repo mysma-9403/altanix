@@ -78,6 +78,11 @@ pub struct ScanRequest {
     pub no_cache: bool,
     pub no_incremental: bool,
     pub run_generated_tests: bool,
+    pub profile: Option<String>,
+    pub import_sarif: Vec<PathBuf>,
+    pub output_code_quality: Option<PathBuf>,
+    /// Run only the triage stage (used by `/altanix describe`).
+    pub triage_only: bool,
     pub quiet: bool,
     pub format: OutputFormat,
     pub title: Option<String>,
@@ -120,6 +125,10 @@ impl ScanRequest {
             no_cache: false,
             no_incremental: false,
             run_generated_tests: false,
+            profile: None,
+            import_sarif: Vec::new(),
+            output_code_quality: None,
+            triage_only: false,
             quiet: false,
             format: OutputFormat::Text,
             title: None,
@@ -165,6 +174,35 @@ pub struct Resolved {
     pub llm: LlmSettings,
     /// Baseline file to honour (CLI, `ALTANIX_BASELINE`, config, or the default file when it exists).
     pub baseline_path: Option<PathBuf>,
+    pub path_instructions: Vec<crate::config::PathInstruction>,
+    pub labels: bool,
+    pub approve_on_clean: bool,
+    pub update_pr_description: bool,
+    pub skip_drafts: bool,
+    pub pr_checks: crate::pr_checks::PrChecksConfig,
+}
+
+/// True when the GitHub Actions event payload describes a draft pull request.
+fn github_event_is_draft_pull_request() -> bool {
+    let Some(path) = env_non_empty("GITHUB_EVENT_PATH") else {
+        return false;
+    };
+    let Ok(text) = std::fs::read_to_string(path) else {
+        return false;
+    };
+    serde_json::from_str::<serde_json::Value>(&text)
+        .ok()
+        .and_then(|v| v["pull_request"]["draft"].as_bool())
+        .unwrap_or(false)
+}
+
+/// `true`/`false` (also 1/0, yes/no) from an environment variable; `None` when unset or empty.
+fn env_flag(name: &str) -> Option<bool> {
+    match env_non_empty(name)?.trim().to_ascii_lowercase().as_str() {
+        "1" | "true" | "yes" | "on" => Some(true),
+        "0" | "false" | "no" | "off" => Some(false),
+        _ => None,
+    }
 }
 
 fn env_non_empty(name: &str) -> Option<String> {
@@ -198,11 +236,21 @@ pub fn resolve(req: &ScanRequest, file: &FileConfig) -> Result<Resolved> {
         .or_else(|| env_non_empty("ALTANIX_LANGUAGE"))
         .or_else(|| file.language.clone())
         .unwrap_or_else(|| "en".to_string());
+    let profile_name = req
+        .profile
+        .clone()
+        .or_else(|| env_non_empty("ALTANIX_PROFILE"))
+        .or_else(|| file.profile.clone());
+    let profile = match profile_name.as_deref() {
+        Some(name) => crate::config::Profile::parse(name)
+            .ok_or_else(|| anyhow!("profile must be strict, balanced or relaxed (got `{name}`)"))?,
+        None => crate::config::Profile::Balanced,
+    };
     let min_confidence = req
         .min_confidence
         .or_else(|| env_non_empty("ALTANIX_MIN_CONFIDENCE").and_then(|v| v.parse().ok()))
         .or(file.min_confidence)
-        .unwrap_or(0.80)
+        .unwrap_or(profile.min_confidence())
         .clamp(0.0, 1.0);
     let fail_on = parse_threshold(
         req.fail_on
@@ -229,6 +277,18 @@ pub fn resolve(req: &ScanRequest, file: &FileConfig) -> Result<Resolved> {
         docs: file.stages.docs && !req.no_docs,
         tests: file.stages.tests && !req.no_tests,
         verify: file.stages.verify && !req.no_verify,
+    };
+    let stages = if req.triage_only {
+        StageToggles {
+            triage: true,
+            review: false,
+            security: false,
+            docs: false,
+            tests: false,
+            verify: false,
+        }
+    } else {
+        stages
     };
 
     let provider = req
@@ -343,7 +403,17 @@ pub fn resolve(req: &ScanRequest, file: &FileConfig) -> Result<Resolved> {
             .or_else(|| env_non_empty("ALTANIX_MAX_DIFF_CHARS").and_then(|v| v.parse().ok()))
             .or(file.max_diff_chars)
             .unwrap_or(DEFAULT_MAX_DIFF_CHARS),
-        max_comments: req.max_comments.or(file.max_comments),
+        max_comments: req
+            .max_comments
+            .or(file.max_comments)
+            .or(profile.max_comments()),
+        path_instructions: file.path_instructions.clone(),
+        labels: env_flag("ALTANIX_LABELS").unwrap_or(file.labels),
+        approve_on_clean: env_flag("ALTANIX_APPROVE_ON_CLEAN").unwrap_or(file.approve_on_clean),
+        update_pr_description: env_flag("ALTANIX_UPDATE_PR_DESCRIPTION")
+            .unwrap_or(file.update_pr_description),
+        skip_drafts: env_flag("ALTANIX_SKIP_DRAFTS").unwrap_or(file.skip_drafts),
+        pr_checks: file.pr_checks.clone(),
         baseline_path: req
             .baseline
             .clone()
@@ -728,8 +798,14 @@ pub async fn run_scan(req: ScanRequest) -> Result<ScanOutcome> {
         .or_else(|| env_non_empty("GITHUB_TOKEN"));
     let gh = GitHubClient::new(github_token);
 
-    let (raw_diff, diff_description) = resolve_diff(&req, Some(&gh)).await?;
+    let draft_skipped = resolved.skip_drafts && github_event_is_draft_pull_request();
+    let (mut raw_diff, mut diff_description) = resolve_diff(&req, Some(&gh)).await?;
     info!(source = %diff_description, bytes = raw_diff.len(), "diff resolved");
+    if draft_skipped {
+        info!("draft pull request skipped (skip_drafts)");
+        raw_diff = String::new();
+        diff_description = "draft pull request (skipped by skip_drafts)".to_string();
+    }
 
     let title = req
         .title
@@ -740,6 +816,26 @@ pub async fn run_scan(req: ScanRequest) -> Result<ScanOutcome> {
         });
 
     let mut reviewed_head: Option<String> = None;
+    let mut pr_title_seen: Option<String> = None;
+    let mut pr_body_seen: Option<String> = None;
+    // Third-party results (semgrep, eslint, trivy, …) join the review as deterministic findings.
+    let mut imported_findings: Vec<crate::models::InlineComment> = Vec::new();
+    let mut imported_tools: Vec<String> = Vec::new();
+    for path in &req.import_sarif {
+        let text = std::fs::read_to_string(path)
+            .with_context(|| format!("cannot read SARIF file {}", path.display()))?;
+        let findings = crate::sarif_import::parse_sarif(&text, Some(&req.cwd))
+            .with_context(|| format!("cannot parse SARIF file {}", path.display()))?;
+        for f in &findings {
+            if !imported_tools.contains(&f.tool) {
+                imported_tools.push(f.tool.clone());
+            }
+            imported_findings.push(crate::sarif_import::to_inline_comment(f));
+        }
+    }
+    if !imported_findings.is_empty() {
+        info!(count = imported_findings.len(), tools = ?imported_tools, "imported SARIF findings");
+    }
     let mut review = if raw_diff.trim().is_empty() {
         info!("no changes to review");
         empty_review(if crate::language::is_polish(&resolved.language) {
@@ -781,6 +877,8 @@ pub async fn run_scan(req: ScanRequest) -> Result<ScanOutcome> {
             && let Ok((owner, name)) = split_repo(repo)
             && let Ok((pr_title, pr_body)) = gh.fetch_pr_title_and_body(owner, name, pr).await
         {
+            pr_title_seen = pr_title.clone();
+            pr_body_seen = pr_body.clone();
             repo_ctx.pr_title = pr_title;
             repo_ctx.pr_description = pr_body;
         }
@@ -864,10 +962,40 @@ pub async fn run_scan(req: ScanRequest) -> Result<ScanOutcome> {
         opts.max_comments = resolved.max_comments;
         opts.baseline = baseline.as_ref();
         opts.incremental = incremental.as_ref();
+        opts.path_instructions = &resolved.path_instructions;
+        opts.imported_findings = &imported_findings;
 
         // Boxed: the pipeline future is large and must not live on a small stack.
         Box::pin(orchestrator.run(&raw_diff, &opts)).await?
     };
+
+    // Pull request hygiene checks (size, title, description, binaries, changelog).
+    let pr_size_label: Option<String> = {
+        let files = crate::diff_parser::DiffParser::parse(&raw_diff);
+        let mut added_file_sizes = std::collections::HashMap::new();
+        for f in files.iter().filter(|f| f.is_new) {
+            if let Ok(meta) = std::fs::metadata(req.cwd.join(&f.new_path)) {
+                added_file_sizes.insert(f.new_path.clone(), meta.len());
+            }
+        }
+        let facts = crate::pr_checks::PrFacts {
+            title: pr_title_seen.as_deref(),
+            body: pr_body_seen.as_deref(),
+            is_draft: draft_skipped || github_event_is_draft_pull_request(),
+            files: &files,
+            added_file_sizes: &added_file_sizes,
+        };
+        let outcome = crate::pr_checks::run_pr_checks(&resolved.pr_checks, &facts);
+        review.pr_summary.notices.extend(outcome.notices);
+        outcome.labels.into_iter().find(|l| l.starts_with("size/"))
+    };
+    if !imported_findings.is_empty() {
+        review.pr_summary.notices.push(format!(
+            "{} finding(s) imported from SARIF report(s) produced by {}.",
+            imported_findings.len(),
+            imported_tools.join(", ")
+        ));
+    }
 
     // Runner-side verification: the checkout and toolchains are right here.
     runner_verification(&mut review, &req.cwd, req.run_generated_tests);
@@ -885,6 +1013,11 @@ pub async fn run_scan(req: ScanRequest) -> Result<ScanOutcome> {
         }
         None => None,
     };
+    if let Some(path) = &req.output_code_quality {
+        let report = crate::code_quality::review_to_code_quality(&review);
+        write_text(path, &serde_json::to_string_pretty(&report)?).await?;
+        info!(path = %path.display(), "GitLab Code Quality report written");
+    }
     let sarif_path = match &req.output_sarif {
         Some(path) => {
             let sarif = crate::sarif::review_to_sarif(
@@ -900,6 +1033,8 @@ pub async fn run_scan(req: ScanRequest) -> Result<ScanOutcome> {
 
     // Publication.
     let mut published = None;
+    // Set by the pull request checks (size/*); None until they run.
+    let size_label: Option<String> = pr_size_label.clone();
     let mut baseline_written: Option<(PathBuf, usize)> = None;
     if req.update_baseline {
         let path = resolved
@@ -928,6 +1063,7 @@ pub async fn run_scan(req: ScanRequest) -> Result<ScanOutcome> {
                         include_tests: resolved.stages.tests,
                         dry_run: false,
                         head_sha: reviewed_head.as_deref(),
+                        approve_on_clean: resolved.approve_on_clean,
                     };
                     match gh
                         .publish_review(owner, name, pr, &review, None, &publish_opts)
@@ -944,6 +1080,36 @@ pub async fn run_scan(req: ScanRequest) -> Result<ScanOutcome> {
                             warn!("{message}");
                             if crate::ci_output::in_github_actions() {
                                 eprintln!("::warning title=Altanix::{message}");
+                            }
+                        }
+                    }
+
+                    if resolved.labels {
+                        let mut specs: Vec<crate::github::LabelSpec> = Vec::new();
+                        if let Some(size) = &size_label {
+                            specs.push(crate::github::LabelSpec::size(size));
+                        }
+                        let mut categories: Vec<&crate::models::CommentCategory> =
+                            review.inline_comments.iter().map(|c| &c.category).collect();
+                        categories.sort_by_key(|c| c.as_str());
+                        categories.dedup();
+                        for category in categories {
+                            let spec = crate::github::LabelSpec::category(category);
+                            if !specs.iter().any(|s| s.name == spec.name) {
+                                specs.push(spec);
+                            }
+                        }
+                        match gh.apply_labels(owner, name, pr, &specs).await {
+                            Ok(n) => info!(labels = n, "labels applied"),
+                            Err(e) => warn!(error = %e, "could not apply labels"),
+                        }
+                    }
+                    if resolved.update_pr_description {
+                        let section = description_section(&review);
+                        match gh.update_pr_description(owner, name, pr, &section).await {
+                            Ok(()) => info!("pull request description updated"),
+                            Err(e) => {
+                                warn!(error = %e, "could not update the pull request description")
                             }
                         }
                     }
@@ -1116,6 +1282,37 @@ pub async fn run_scan(req: ScanRequest) -> Result<ScanOutcome> {
         diff_description,
         config_path,
     })
+}
+
+/// The Altanix-maintained block of a pull request description: walkthrough,
+/// key changes and the per-file table from the triage stage.
+pub fn description_section(review: &PullRequestReviewOutput) -> String {
+    let s = &review.pr_summary;
+    let mut md = String::from("## 🤖 Altanix summary\n\n");
+    if !s.walkthrough.trim().is_empty() {
+        md.push_str(s.walkthrough.trim());
+        md.push_str("\n\n");
+    }
+    if !s.key_changes.is_empty() {
+        md.push_str("**Key changes**\n");
+        for k in &s.key_changes {
+            md.push_str(&format!("- {}\n", k.trim()));
+        }
+        md.push('\n');
+    }
+    if !s.changes_table.is_empty() {
+        md.push_str("| File | Change |\n| :--- | :--- |\n");
+        for row in s.changes_table.iter().take(40) {
+            md.push_str(&format!(
+                "| `{}` | {} |\n",
+                row.file_path,
+                row.summary.replace('|', "\\|").trim()
+            ));
+        }
+        md.push('\n');
+    }
+    md.push_str("_Refreshed by Altanix on every review; edit anything above this section freely._");
+    md
 }
 
 /// Checks code suggestions against the real files and, on request, runs the

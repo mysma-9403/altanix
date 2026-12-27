@@ -52,6 +52,11 @@ updates (the release workflow moves the major tag).
 | `report_dir` | `.ai-review-output` | JSON and HTML report directory. |
 | `working_directory` | `.` | Repository checkout to review (monorepos). |
 | `extra_args` | | Appended to `altanix scan`, e.g. `--max-comments 20 --no-tests`. |
+| `commands` | `true` | Answer `/altanix review`, `/altanix ask <question>` and `/altanix describe` typed in pull request comments (add `issue_comment` to the workflow triggers). |
+| `skip_draft` | `false` | Skip draft pull requests. |
+| `labels` | `false` | Apply `size/*` and `altanix:<category>` labels. |
+| `approve_on_clean` | `false` | Submit APPROVE when no MEDIUM-or-worse finding exists and the security audit passed; the repository must allow Actions to approve pull requests. |
+| `update_pr_description` | `false` | Keep an Altanix summary section (walkthrough, key changes, per-file table) at the end of the description. |
 
 `.altanix.yml` in the repository is honoured; inputs override it.
 
@@ -83,6 +88,47 @@ updates (the release workflow moves the major tag).
 The gate (`fail_on`) is enforced after SARIF upload, so the upload happens even
 when the job fails. Exit code 2 (the review could not run) fails the step
 immediately.
+
+## Commands in pull request comments
+
+With `issue_comment` among the workflow triggers, anyone with write access can
+talk to the reviewer in the conversation:
+
+| Comment | Effect |
+| --- | --- |
+| `/altanix review [--no-verify] [--no-incremental] [--profile strict]` | review again (only these switches are accepted from comments) |
+| `/altanix ask <question>` | an answer grounded in the diff, with `file:line` citations |
+| `/altanix describe` | refresh the Altanix summary section of the description |
+| `/altanix help` | list the commands |
+
+```yaml
+on:
+  pull_request:
+    types: [opened, synchronize, reopened, ready_for_review]
+  issue_comment:
+    types: [created]
+
+permissions:
+  contents: read
+  pull-requests: write
+  issues: write
+
+jobs:
+  review:
+    if: ${{ github.event_name != 'issue_comment' || (github.event.issue.pull_request && startsWith(github.event.comment.body, '/altanix')) }}
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+      - uses: mysma-9403/altanix@v0
+        with:
+          gemini_api_key: ${{ secrets.GEMINI_API_KEY }}
+          labels: true
+```
+
+The command step reacts with 👀 when it starts and 🚀 when it is done; the
+regular review, SARIF upload and gate steps are skipped on comment events.
 
 ## Verification on the runner
 

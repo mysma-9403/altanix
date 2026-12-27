@@ -70,6 +70,26 @@ inputs:
     description: 'Directory of the repository checkout to review.'
     required: false
     default: '.'
+  commands:
+    description: 'Answer /altanix review|ask|describe commands typed in pull request comments (needs `on: issue_comment` in the workflow).'
+    required: false
+    default: 'true'
+  skip_draft:
+    description: 'Skip draft pull requests.'
+    required: false
+    default: 'false'
+  labels:
+    description: 'Apply size/* and altanix:<category> labels to the pull request.'
+    required: false
+    default: 'false'
+  approve_on_clean:
+    description: 'Submit the review as APPROVE when no MEDIUM-or-worse finding exists and the security audit passed (the repository must allow Actions to approve).'
+    required: false
+    default: 'false'
+  update_pr_description:
+    description: 'Maintain an Altanix summary section at the end of the pull request description.'
+    required: false
+    default: 'false'
   extra_args:
     description: 'Additional arguments appended to `altanix scan` (for example "--max-comments 20 --no-tests").'
     required: false
@@ -129,6 +149,7 @@ runs:
 
     - name: Review the pull request
       id: scan
+      if: ${{ github.event_name != 'issue_comment' }}
       shell: bash
       working-directory: ${{ inputs.working_directory }}
       env:
@@ -146,6 +167,10 @@ runs:
         SARIF_FILE: ${{ inputs.sarif_file }}
         PUBLISH: ${{ inputs.publish }}
         EXTRA_ARGS: ${{ inputs.extra_args }}
+        ALTANIX_SKIP_DRAFTS: ${{ inputs.skip_draft }}
+        ALTANIX_LABELS: ${{ inputs.labels }}
+        ALTANIX_APPROVE_ON_CLEAN: ${{ inputs.approve_on_clean }}
+        ALTANIX_UPDATE_PR_DESCRIPTION: ${{ inputs.update_pr_description }}
         PR_NUMBER: ${{ github.event.pull_request.number }}
       run: |
         set -uo pipefail
@@ -177,8 +202,28 @@ runs:
           exit 2
         fi
 
+    - name: Handle a /altanix command
+      if: ${{ github.event_name == 'issue_comment' && inputs.commands == 'true' && github.event.issue.pull_request && startsWith(github.event.comment.body, '/altanix') }}
+      shell: bash
+      working-directory: ${{ inputs.working_directory }}
+      env:
+        GEMINI_API_KEY: ${{ inputs.gemini_api_key }}
+        LLM_BASE_URL: ${{ inputs.llm_base_url }}
+        LLM_API_KEY: ${{ inputs.llm_api_key }}
+        ALTANIX_MODEL: ${{ inputs.model }}
+        ALTANIX_LLM_PROVIDER: ${{ inputs.llm_provider }}
+        GITHUB_TOKEN: ${{ inputs.github_token }}
+        ALTANIX_LANGUAGE: ${{ inputs.language }}
+      run: |
+        set -uo pipefail
+        for v in GEMINI_API_KEY LLM_BASE_URL LLM_API_KEY ALTANIX_MODEL ALTANIX_LLM_PROVIDER ALTANIX_LANGUAGE; do
+          if [ -z "${!v:-}" ]; then unset "$v"; fi
+        done
+        altanix pr-command
+        echo "0" > "${RUNNER_TEMP}/altanix_exit_code"
+
     - name: Upload SARIF to code scanning
-      if: ${{ inputs.upload_sarif == 'true' }}
+      if: ${{ github.event_name != 'issue_comment' && inputs.upload_sarif == 'true' }}
       uses: github/codeql-action/upload-sarif@v4
       continue-on-error: true
       with:
@@ -186,6 +231,7 @@ runs:
         category: altanix
 
     - name: Enforce the quality gate
+      if: ${{ github.event_name != 'issue_comment' }}
       shell: bash
       env:
         FAIL_ON: ${{ inputs.fail_on }}

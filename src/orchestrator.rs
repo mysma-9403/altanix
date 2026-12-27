@@ -120,6 +120,7 @@ pub fn stage_id(prompt_name: &str) -> &'static str {
         crate::prompts::DOCS_GENERATOR => "docs",
         crate::prompts::TEST_GENERATOR => "tests",
         crate::prompts::VERIFIER => "verify",
+        crate::prompts::ASK => "ask",
         _ => "other",
     }
 }
@@ -260,6 +261,10 @@ pub struct PipelineOptions<'a> {
     pub baseline: Option<&'a crate::suppressions::Baseline>,
     /// Restricts the model stages to the files changed since an earlier review.
     pub incremental: Option<&'a IncrementalScope>,
+    /// Reviewer instructions scoped to path globs; only the ones matching files in the diff are sent.
+    pub path_instructions: &'a [crate::config::PathInstruction],
+    /// Findings imported from other tools' SARIF reports; merged like deterministic findings.
+    pub imported_findings: &'a [InlineComment],
 }
 
 /// Files that changed since the commit an earlier review looked at.
@@ -288,6 +293,8 @@ impl<'a> PipelineOptions<'a> {
             max_comments: None,
             baseline: None,
             incremental: None,
+            path_instructions: &[],
+            imported_findings: &[],
         }
     }
 }
@@ -734,6 +741,40 @@ impl ReviewOrchestrator {
             h
         };
 
+        let path_instructions_header = {
+            let mut h = String::new();
+            for pi in opts.path_instructions {
+                let Ok(glob) = globset::Glob::new(pi.path.trim()) else {
+                    continue;
+                };
+                let matcher = glob.compile_matcher();
+                let matched: Vec<&str> = files
+                    .iter()
+                    .filter(|f| {
+                        matcher.is_match(&f.new_path)
+                            || matcher.is_match(format!("./{}", f.new_path))
+                    })
+                    .map(|f| f.new_path.as_str())
+                    .collect();
+                if matched.is_empty() {
+                    continue;
+                }
+                if h.is_empty() {
+                    h.push_str("📍 [PATH-SPECIFIC INSTRUCTIONS from .altanix.yml — apply to the listed files]\n");
+                }
+                h.push_str(&format!(
+                    "- `{}` ({}): {}\n",
+                    pi.path.trim(),
+                    matched.join(", "),
+                    pi.instructions.trim()
+                ));
+            }
+            if !h.is_empty() {
+                h.push_str("---\n\n");
+            }
+            h
+        };
+
         let ast_insights_header = if ast_relationships.is_empty() {
             String::new()
         } else {
@@ -900,7 +941,7 @@ impl ReviewOrchestrator {
         }
 
         let enriched_diff = format!(
-            "{repo_context_header}{repo_memory_header}{project_rules_header}{project_graph_context}{ast_insights_header}{hot_path_header}{cross_file_impact}{diff_for_model}"
+            "{repo_context_header}{repo_memory_header}{project_rules_header}{path_instructions_header}{project_graph_context}{ast_insights_header}{hot_path_header}{cross_file_impact}{diff_for_model}"
         );
 
         // 6. Live advisories for changed dependencies (lock files are read from the raw diff).
@@ -1479,6 +1520,17 @@ impl ReviewOrchestrator {
         let static_findings =
             crate::static_findings::dedup_against(&all_comments, static_candidates);
         all_comments.extend(static_findings);
+        if !opts.imported_findings.is_empty() {
+            let imported = crate::static_findings::dedup_against(
+                &all_comments,
+                opts.imported_findings
+                    .iter()
+                    .filter(|c| c.confidence_score >= opts.min_confidence)
+                    .cloned()
+                    .collect(),
+            );
+            all_comments.extend(imported);
+        }
         if let Some(gap) = review_filters::test_gap_notice(&files) {
             notices.push(gap);
         }
@@ -1843,6 +1895,43 @@ impl ReviewOrchestrator {
     }
 
     /// Runs one LLM stage and turns every failure into a notice instead of an error.
+    /// Answers a free-form question about a diff (the `/altanix ask` command and
+    /// `altanix ask`). Returns Markdown with file:line citations, or an error when
+    /// no model is configured or every provider failed.
+    pub async fn answer_question(
+        &self,
+        raw_diff: &str,
+        question: &str,
+        language: &str,
+    ) -> Result<String> {
+        #[derive(serde::Deserialize)]
+        struct AnswerWrapper {
+            answer: String,
+        }
+        let files = DiffParser::parse(raw_diff);
+        let partition = review_filters::partition_noise(files, None);
+        let (decorated, _) = crate::ai_guard::redact_secrets(&DiffParser::format_decorated_diff(
+            &partition.reviewable,
+        ));
+        let input = format!("{decorated}\n\n--- QUESTION ---\n{}", question.trim());
+        let ctx = LlmContext {
+            language,
+            model_override: None,
+            api_key_override: None,
+        };
+        let run: StageRun<AnswerWrapper> = self
+            .run_stage("question", crate::prompts::ASK, &input, &ctx)
+            .await;
+        match run.value {
+            Some(w) if !w.answer.trim().is_empty() => Ok(w.answer),
+            _ => anyhow::bail!(
+                "{}",
+                run.notice
+                    .unwrap_or_else(|| "no model is configured to answer questions".to_string())
+            ),
+        }
+    }
+
     async fn run_stage<T: DeserializeOwned>(
         &self,
         label: &str,
@@ -2013,10 +2102,7 @@ impl ReviewOrchestrator {
                     model,
                     api_key,
                 } => {
-                    let endpoint = if base_url
-                        .trim_end_matches('/')
-                        .ends_with("/chat/completions")
-                    {
+                    let endpoint = if base_url.contains("/chat/completions") {
                         base_url.trim_end_matches('/').to_string()
                     } else {
                         format!("{}/chat/completions", base_url.trim_end_matches('/'))
@@ -2270,10 +2356,16 @@ impl ReviewOrchestrator {
             schema = use_schema,
             "sending request to OpenAI-compatible endpoint"
         );
+        // Azure OpenAI authenticates with an `api-key` header instead of a bearer token.
+        let azure = endpoint.contains(".openai.azure.com") || endpoint.contains("api-version=");
         let send = |payload: serde_json::Value| async move {
             let mut request = self.http_client.post(endpoint).json(&payload);
             if let Some(key) = api_key {
-                request = request.bearer_auth(key);
+                request = if azure {
+                    request.header("api-key", key)
+                } else {
+                    request.bearer_auth(key)
+                };
             }
             Self::classify_response(request.send().await, |json| {
                 json["choices"][0]["message"]["content"]
@@ -2377,6 +2469,9 @@ impl ReviewOrchestrator {
             .unwrap_or_else(|| "src/main.rs".to_string());
         match prompt_filename {
             crate::prompts::VERIFIER => r#"{"verdicts":[]}"#.to_string(),
+            crate::prompts::ASK => {
+                r#"{"answer":"(mock) The diff adds an average computation; see the decorated lines above.","confidence":0.5}"#.to_string()
+            }
             crate::prompts::TRIAGE => {
                 let files_to_review: Vec<serde_json::Value> = files
                     .iter()

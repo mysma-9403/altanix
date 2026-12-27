@@ -33,6 +33,13 @@ are ignored but reported as warnings, with a hint when a known key is close
 | `stages.triage` … `stages.verify` | booleans | all `true` | `--no-docs`, `--no-tests`, `--no-verify` | Enable or disable individual LLM stages. `verify` is the second pass that withdraws model findings the diff does not support. |
 | `max_diff_chars` | integer | `160000` | `--max-diff-chars`, `ALTANIX_MAX_DIFF_CHARS` | Character budget for the decorated diff sent to the model. Larger diffs are trimmed by priority (source files first) and the omitted files are listed in the review. |
 | `max_comments` | integer | unlimited | `--max-comments` | Cap on inline comments; the rest stays in the JSON and SARIF reports and a notice says how many were held back. |
+| `profile` | `strict` `balanced` `relaxed` | `balanced` | `--profile`, `ALTANIX_PROFILE` | Presets: strict reports from confidence 0.70, balanced from 0.80, relaxed from 0.90 with at most 10 comments. Explicit `min_confidence`/`max_comments` win. |
+| `path_instructions` | list of `{path, instructions}` | `[]` | | Reviewer instructions sent to the model only when a changed file matches the glob (`src/api/**`). |
+| `labels` | boolean | `false` | `ALTANIX_LABELS` | Apply `size/*` and `altanix:<category>` labels to the pull request. |
+| `approve_on_clean` | boolean | `false` | `ALTANIX_APPROVE_ON_CLEAN` | Submit APPROVE when no MEDIUM-or-worse finding exists and the security audit passed. |
+| `update_pr_description` | boolean | `false` | `ALTANIX_UPDATE_PR_DESCRIPTION` | Maintain an Altanix summary section at the end of the pull request description. |
+| `skip_drafts` | boolean | `false` | `ALTANIX_SKIP_DRAFTS` | Do not review draft pull requests. |
+| `pr_checks` | map | see below | | Deterministic hygiene checks: `max_changed_lines` (800), `title_pattern` (regex), `description_min_chars`, `require_changelog`, `max_file_bytes_added` (1 MB), `flag_binary_files`, `size_labels`. Results appear as notices. |
 | `baseline` | path | `.altanix-baseline.json` when present | `--baseline`, `ALTANIX_BASELINE`; `--update-baseline` writes it | Known findings that are not reported again (see below). |
 
 ## Other environment variables
@@ -57,6 +64,14 @@ are ignored but reported as warnings, with a hint when a known key is close
 | `--staged` | staged changes |
 | `--diff-file FILE` | a unified diff |
 | `--diff-source github` | always fetch the pull request diff from the API |
+
+## Other outputs and inputs
+
+| Flag | Purpose |
+| --- | --- |
+| `--import-sarif FILE` (repeatable) | Merge results of other tools (semgrep, eslint, ruff, gosec, trivy …) from SARIF 2.1.0 files into the review as deterministic findings, anchored to the diff. |
+| `--code-quality-output FILE` | Write a GitLab Code Quality report for merge request widgets. |
+| `--profile strict\|balanced\|relaxed` | Review preset (see `profile`). |
 
 Outside a git repository only `--diff-file` works; the other modes exit with
 code 2 and say so.

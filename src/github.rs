@@ -6,6 +6,7 @@
 //! summary, and a token without write access (pull requests from forks) is
 //! reported instead of failing the whole run.
 
+use crate::models::CommentCategory;
 use crate::models::{GitHubBatchComment, GitHubReviewRequest, PullRequestReviewOutput, Severity};
 use crate::summary::{REVIEW_MARKER, SummaryOptions, head_from_body, render_review_markdown};
 use anyhow::{Context, Result};
@@ -61,6 +62,8 @@ pub struct PublishOptions<'a> {
     pub dry_run: bool,
     /// Commit being reviewed; recorded in the review body for incremental re-reviews.
     pub head_sha: Option<&'a str>,
+    /// Submit APPROVE when no MEDIUM-or-worse finding exists and the security audit passed.
+    pub approve_on_clean: bool,
 }
 
 impl<'a> PublishOptions<'a> {
@@ -74,6 +77,7 @@ impl<'a> PublishOptions<'a> {
             include_tests: true,
             dry_run: false,
             head_sha: None,
+            approve_on_clean: false,
         }
     }
 }
@@ -285,6 +289,108 @@ impl GitHubClient {
             }
         }
         Ok(files)
+    }
+
+    /// Creates missing labels and applies them to the pull request. Other
+    /// `size/*` labels are removed so a resized pull request carries one size.
+    pub async fn apply_labels(
+        &self,
+        owner: &str,
+        repo: &str,
+        pull_number: u64,
+        labels: &[LabelSpec],
+    ) -> Result<usize> {
+        if labels.is_empty() {
+            return Ok(0);
+        }
+        for label in labels {
+            let create = self
+                .client
+                .post(format!("{}/repos/{owner}/{repo}/labels", self.api_base))
+                .headers(self.headers())
+                .json(&serde_json::json!({
+                    "name": label.name,
+                    "color": label.color,
+                    "description": label.description
+                }))
+                .send()
+                .await
+                .context("creating a label failed")?;
+            // 422 = already exists; anything else fatal only when it is not a permission issue.
+            if !create.status().is_success() && create.status().as_u16() != 422 {
+                anyhow::bail!(
+                    "could not create label `{}`: HTTP {}",
+                    label.name,
+                    create.status()
+                );
+            }
+        }
+        let issue = format!(
+            "{}/repos/{owner}/{repo}/issues/{pull_number}/labels",
+            self.api_base
+        );
+        let wanted_size = labels
+            .iter()
+            .find(|l| l.name.starts_with("size/"))
+            .map(|l| l.name.clone());
+        if let Some(size) = &wanted_size
+            && let Ok(resp) = self.client.get(&issue).headers(self.headers()).send().await
+            && let Ok(current) = resp.json::<Vec<serde_json::Value>>().await
+        {
+            for stale in current
+                .iter()
+                .filter_map(|l| l["name"].as_str())
+                .filter(|n| n.starts_with("size/") && *n != size)
+            {
+                let _ = self
+                    .client
+                    .delete(format!("{issue}/{}", urlencode(stale)))
+                    .headers(self.headers())
+                    .send()
+                    .await;
+            }
+        }
+        let names: Vec<&str> = labels.iter().map(|l| l.name.as_str()).collect();
+        let resp = self
+            .client
+            .post(&issue)
+            .headers(self.headers())
+            .json(&serde_json::json!({ "labels": names }))
+            .send()
+            .await
+            .context("applying labels failed")?;
+        if !resp.status().is_success() {
+            anyhow::bail!("could not apply labels: HTTP {}", resp.status());
+        }
+        Ok(names.len())
+    }
+
+    /// Replaces (or appends) the Altanix-maintained section of the pull
+    /// request description, leaving the author's text untouched.
+    pub async fn update_pr_description(
+        &self,
+        owner: &str,
+        repo: &str,
+        pull_number: u64,
+        section_markdown: &str,
+    ) -> Result<()> {
+        let url = format!("{}/repos/{owner}/{repo}/pulls/{pull_number}", self.api_base);
+        let (_, body) = self
+            .fetch_pr_title_and_body(owner, repo, pull_number)
+            .await?;
+        let new_body = replace_description_section(body.as_deref().unwrap_or(""), section_markdown);
+        let resp = self
+            .client
+            .patch(&url)
+            .headers(self.headers())
+            .json(&serde_json::json!({ "body": new_body }))
+            .send()
+            .await
+            .context("updating the pull request description failed")?;
+        if !resp.status().is_success() {
+            anyhow::bail!("could not update the description: HTTP {}", resp.status());
+        }
+        Ok(())
     }
 
     /// `(head_sha, base_ref)` of a pull request.
@@ -662,7 +768,19 @@ impl GitHubClient {
 
         let event = match (&opts.request_changes_on, &max_severity) {
             (Some(threshold), Some(max)) if max.at_least(threshold) => "REQUEST_CHANGES",
-            _ => "COMMENT",
+            _ => {
+                // "Clean" means nothing MEDIUM or worse and a passed security audit;
+                // LOW findings never block an approval.
+                let clean = max_severity
+                    .as_ref()
+                    .is_none_or(|s| !s.at_least(&Severity::Medium))
+                    && review_output.security_audit_passed;
+                if opts.approve_on_clean && clean {
+                    "APPROVE"
+                } else {
+                    "COMMENT"
+                }
+            }
         };
         report.event = event.to_string();
 
@@ -957,6 +1075,83 @@ impl GitHubClient {
 }
 
 /// Stable short signature of a comment body used for duplicate detection.
+/// A label to create (if missing) and apply.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct LabelSpec {
+    pub name: String,
+    pub color: String,
+    pub description: String,
+}
+
+impl LabelSpec {
+    /// Size labels in the style of `size/S`; colours darken with size.
+    pub fn size(name: &str) -> Self {
+        let color = match name {
+            "size/XS" => "c2e0c6",
+            "size/S" => "7fd4a0",
+            "size/M" => "fbca04",
+            "size/L" => "f0883e",
+            _ => "d73a4a",
+        };
+        Self {
+            name: name.to_string(),
+            color: color.to_string(),
+            description: "Pull request size (changed lines), set by Altanix".to_string(),
+        }
+    }
+
+    /// One label per finding category, `altanix:security` style.
+    pub fn category(category: &CommentCategory) -> Self {
+        let (name, color) = match category {
+            CommentCategory::Security => ("altanix:security", "b60205"),
+            CommentCategory::Concurrency => ("altanix:concurrency", "e36209"),
+            CommentCategory::Performance => ("altanix:performance", "0e8a16"),
+            CommentCategory::Bug | CommentCategory::LogicError => ("altanix:bug", "fbca04"),
+            CommentCategory::DataScaleRisk => ("altanix:data-scale", "1d76db"),
+            _ => ("altanix:design", "5319e7"),
+        };
+        Self {
+            name: name.to_string(),
+            color: color.to_string(),
+            description: format!("Altanix found {} issues", category.as_str().to_lowercase()),
+        }
+    }
+}
+
+pub const DESCRIPTION_START: &str = "<!-- altanix-summary:start -->";
+pub const DESCRIPTION_END: &str = "<!-- altanix-summary:end -->";
+
+/// Inserts or replaces the marked Altanix section at the end of a description.
+pub fn replace_description_section(body: &str, section_markdown: &str) -> String {
+    let block = format!(
+        "{DESCRIPTION_START}\n{}\n{DESCRIPTION_END}",
+        section_markdown.trim()
+    );
+    if let (Some(start), Some(end)) = (body.find(DESCRIPTION_START), body.find(DESCRIPTION_END)) {
+        let end = end + DESCRIPTION_END.len();
+        if start < end {
+            return format!("{}{block}{}", &body[..start], &body[end..]);
+        }
+    }
+    if body.trim().is_empty() {
+        block
+    } else {
+        format!("{}\n\n{block}", body.trim_end())
+    }
+}
+
+fn urlencode(value: &str) -> String {
+    value
+        .bytes()
+        .map(|b| match b {
+            b'A'..=b'Z' | b'a'..=b'z' | b'0'..=b'9' | b'-' | b'_' | b'.' | b'~' => {
+                (b as char).to_string()
+            }
+            _ => format!("%{b:02X}"),
+        })
+        .collect()
+}
+
 /// GitHub rejects review and comment bodies above 65,536 characters. Bodies are
 /// capped below that with a pointer to the full report.
 const MAX_BODY_CHARS: usize = 60_000;
@@ -1085,6 +1280,7 @@ mod tests {
             include_tests: false,
             dry_run: true,
             head_sha: None,
+            approve_on_clean: false,
         };
         let report = client
             .publish_review("o", "r", 1, &review(Severity::Critical), None, &opts)
@@ -1117,6 +1313,7 @@ mod tests {
             include_tests: false,
             dry_run: false,
             head_sha: None,
+            approve_on_clean: false,
         }
     }
 
@@ -1379,6 +1576,110 @@ mod tests {
             "{body}"
         );
         assert!(body.contains("`src/gone.rs:9`"), "{body}");
+    }
+
+    #[test]
+    fn description_section_is_inserted_once_and_replaced_in_place() {
+        let first = replace_description_section("Author text", "## Summary\nv1");
+        assert!(first.starts_with("Author text\n\n<!-- altanix-summary:start -->"));
+        assert!(first.ends_with(DESCRIPTION_END));
+        let second =
+            replace_description_section(&format!("{first}\n\nTrailing note"), "## Summary\nv2");
+        assert_eq!(second.matches(DESCRIPTION_START).count(), 1);
+        assert!(second.contains("v2") && !second.contains("v1"));
+        assert!(second.contains("Trailing note"), "{second}");
+        assert_eq!(
+            replace_description_section("", "x"),
+            "<!-- altanix-summary:start -->\nx\n<!-- altanix-summary:end -->"
+        );
+        assert_eq!(urlencode("size/XS"), "size%2FXS");
+    }
+
+    #[tokio::test]
+    async fn clean_reviews_can_approve_and_labels_are_applied() {
+        use crate::test_support::{MockResponse, MockServer};
+        let server =
+            MockServer::with_responder(|req, _| match (req.method.as_str(), req.path.as_str()) {
+                ("GET", p) if p.starts_with("/repos/o/r/pulls/5/reviews") => {
+                    MockResponse::json(200, "[]")
+                }
+                ("GET", p) if p.starts_with("/repos/o/r/pulls/5/comments") => {
+                    MockResponse::json(200, "[]")
+                }
+                ("POST", "/repos/o/r/pulls/5/reviews") => {
+                    MockResponse::json(200, r#"{"id": 91, "html_url": "https://x/review/91"}"#)
+                }
+                ("POST", "/repos/o/r/labels") => {
+                    MockResponse::json(422, r#"{"errors":[{"code":"already_exists"}]}"#)
+                }
+                ("GET", "/repos/o/r/issues/5/labels") => {
+                    MockResponse::json(200, r#"[{"name":"size/XL"},{"name":"bug"}]"#)
+                }
+                ("DELETE", p) if p.starts_with("/repos/o/r/issues/5/labels/") => {
+                    MockResponse::json(200, "[]")
+                }
+                ("POST", "/repos/o/r/issues/5/labels") => MockResponse::json(200, "[]"),
+                _ => MockResponse::json(404, r#"{"message":"not mocked"}"#),
+            })
+            .await;
+        let client = GitHubClient::with_api_base(Some("t".into()), server.base_url.clone());
+        let mut opts = opts();
+        opts.approve_on_clean = true;
+        let report = client
+            .publish_review("o", "r", 5, &review(Severity::Low), None, &opts)
+            .await
+            .unwrap();
+        assert_eq!(
+            report.event, "APPROVE",
+            "a LOW finding does not block approval"
+        );
+        let report = client
+            .publish_review("o", "r", 5, &review(Severity::Medium), None, &opts)
+            .await
+            .unwrap();
+        assert_eq!(report.event, "COMMENT", "a MEDIUM finding blocks approval");
+        let report = client
+            .publish_review("o", "r", 5, &review(Severity::High), None, &opts)
+            .await
+            .unwrap();
+        assert_eq!(
+            report.event, "REQUEST_CHANGES",
+            "HIGH meets the request-changes threshold"
+        );
+
+        let n = client
+            .apply_labels(
+                "o",
+                "r",
+                5,
+                &[
+                    LabelSpec::size("size/S"),
+                    LabelSpec::category(&CommentCategory::Security),
+                ],
+            )
+            .await
+            .unwrap();
+        assert_eq!(n, 2);
+        let deleted: Vec<String> = server
+            .requests()
+            .into_iter()
+            .filter(|r| r.method == "DELETE")
+            .map(|r| r.path)
+            .collect();
+        assert_eq!(
+            deleted,
+            vec!["/repos/o/r/issues/5/labels/size%2FXL"],
+            "only the stale size label goes"
+        );
+        let applied = server
+            .requests()
+            .into_iter()
+            .find(|r| r.method == "POST" && r.path == "/repos/o/r/issues/5/labels")
+            .unwrap();
+        assert_eq!(
+            applied.json()["labels"],
+            serde_json::json!(["size/S", "altanix:security"])
+        );
     }
 
     #[test]

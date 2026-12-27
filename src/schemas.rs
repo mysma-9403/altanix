@@ -199,6 +199,17 @@ pub fn for_prompt(prompt_name: &str) -> Option<StageSchema> {
                 "required": ["verdicts"]
             }),
         ),
+        crate::prompts::ASK => (
+            "altanix_answer",
+            json!({
+                "type": "object",
+                "properties": {
+                    "answer": { "type": "string" },
+                    "confidence": { "type": "number" }
+                },
+                "required": ["answer"]
+            }),
+        ),
         _ => return None,
     };
     Some(StageSchema { name, schema })
@@ -262,6 +273,7 @@ mod tests {
             crate::prompts::DOCS_GENERATOR,
             crate::prompts::TEST_GENERATOR,
             crate::prompts::VERIFIER,
+            crate::prompts::ASK,
         ] {
             let s = for_prompt(prompt).unwrap_or_else(|| panic!("schema for {prompt}"));
             assert_eq!(s.schema["type"], "object", "{prompt}");

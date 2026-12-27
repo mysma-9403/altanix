@@ -6,6 +6,23 @@ All notable changes to this project are documented here. The format follows
 
 ## [Unreleased]
 
+### Added
+- Pull request commands (GitHub Actions `issue_comment` events): `/altanix review`,
+  `/altanix ask <question>` (answers grounded in the diff with file:line citations) and
+  `/altanix describe` (refreshes an Altanix summary section of the description);
+  `altanix pr-command` subcommand and a `commands` action input.
+- Pull request conveniences: `labels` (size/* and altanix:<category>), `approve_on_clean` (no MEDIUM-or-worse finding),
+  `update_pr_description`, `skip_drafts`, available as config keys, environment variables
+  and action inputs.
+- Review profiles (`profile: strict|balanced|relaxed`, `--profile`) and path-specific
+  reviewer instructions (`path_instructions`).
+- Deterministic pull request hygiene checks (`pr_checks`): size threshold and size labels,
+  title pattern, description length, binary files, missing changelog entry, large added files.
+- `--import-sarif FILE`: results of other tools (semgrep, eslint, ruff, gosec, trivy, …) join the
+  review as deterministic findings; `--code-quality-output FILE` writes a GitLab Code Quality report.
+- Azure OpenAI endpoints are authenticated with the `api-key` header; a table of known-good
+  OpenAI-compatible providers (Anthropic, OpenRouter, Groq, Mistral, DeepSeek, Together).
+
 ## [0.4.0] - 2026-12-26
 
 ### Added

@@ -66,6 +66,28 @@ llm:
 # Known findings accepted when Altanix was adopted; write it with `altanix scan --update-baseline`.
 # baseline: .altanix-baseline.json
 
+# Review profile: strict (confidence 0.70), balanced (0.80, default) or relaxed (0.90, at most 10 comments).
+# profile: balanced
+
+# Reviewer instructions that apply only to matching files.
+# path_instructions:
+#   - path: "src/api/**"
+#     instructions: "Every endpoint must check authentication and validate its input."
+#   - path: "migrations/**"
+#     instructions: "Migrations must be reversible and must not lock large tables."
+
+# Pull request integration (GitHub): labels, approval, description, drafts.
+# Pull request hygiene checks (all optional; shown as notices, size labels need `labels: true`).
+# pr_checks:
+#   max_changed_lines: 800
+#   title_pattern: "^(feat|fix|docs|chore|refactor|test|perf|ci|build)(\\(.+\\))?!?: .+"
+#   description_min_chars: 40
+#   require_changelog: true
+# labels: true                 # size/* labels and a label per finding category
+# approve_on_clean: false      # submit APPROVE when there is nothing MEDIUM or worse
+# update_pr_description: false # keep an Altanix summary section in the PR description
+# skip_drafts: false           # do not review draft pull requests
+
 stages:
   triage: true
   review: true
@@ -128,6 +150,64 @@ pub struct FileConfig {
     pub max_comments: Option<usize>,
     /// Baseline file with known findings, relative to the repository root.
     pub baseline: Option<String>,
+    /// `strict`, `balanced` (default) or `relaxed`: presets for confidence and comment volume.
+    pub profile: Option<String>,
+    /// Extra reviewer instructions that apply only to files matching a glob.
+    pub path_instructions: Vec<PathInstruction>,
+    /// Apply labels (size, categories) to the pull request.
+    pub labels: bool,
+    /// Submit the review as APPROVE when no MEDIUM-or-worse finding exists and the security audit passed.
+    pub approve_on_clean: bool,
+    /// Keep an Altanix-maintained summary section in the pull request description.
+    pub update_pr_description: bool,
+    /// Skip draft pull requests entirely.
+    pub skip_drafts: bool,
+    /// Deterministic pull request hygiene checks.
+    pub pr_checks: crate::pr_checks::PrChecksConfig,
+}
+
+/// Reviewer instructions scoped to a path glob (CodeRabbit-style `path_instructions`).
+#[derive(Debug, Clone, Default, Deserialize, PartialEq)]
+pub struct PathInstruction {
+    pub path: String,
+    pub instructions: String,
+}
+
+/// Presets behind `profile`.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Profile {
+    Strict,
+    Balanced,
+    Relaxed,
+}
+
+impl Profile {
+    pub fn parse(value: &str) -> Option<Self> {
+        match value.trim().to_ascii_lowercase().as_str() {
+            "strict" | "assertive" | "thorough" => Some(Self::Strict),
+            "balanced" | "default" | "" => Some(Self::Balanced),
+            "relaxed" | "chill" | "lenient" => Some(Self::Relaxed),
+            _ => None,
+        }
+    }
+
+    /// Default minimum confidence for findings.
+    pub fn min_confidence(self) -> f64 {
+        match self {
+            Self::Strict => 0.70,
+            Self::Balanced => 0.80,
+            Self::Relaxed => 0.90,
+        }
+    }
+
+    /// Default cap on inline comments (`None` = unlimited).
+    pub fn max_comments(self) -> Option<usize> {
+        match self {
+            Self::Strict => None,
+            Self::Balanced => None,
+            Self::Relaxed => Some(10),
+        }
+    }
 }
 
 #[derive(Debug, Clone, Default, Deserialize, PartialEq)]
@@ -203,6 +283,24 @@ const KNOWN_KEYS: &[(&str, &[&str])] = &[
     ("max_diff_chars", &[]),
     ("max_comments", &[]),
     ("baseline", &[]),
+    ("profile", &[]),
+    ("path_instructions", &[]),
+    ("labels", &[]),
+    ("approve_on_clean", &[]),
+    ("update_pr_description", &[]),
+    ("skip_drafts", &[]),
+    (
+        "pr_checks",
+        &[
+            "size_labels",
+            "max_changed_lines",
+            "title_pattern",
+            "description_min_chars",
+            "require_changelog",
+            "max_file_bytes_added",
+            "flag_binary_files",
+        ],
+    ),
 ];
 
 fn edit_distance(a: &str, b: &str) -> usize {
@@ -274,6 +372,21 @@ pub fn parse(text: &str) -> Result<FileConfig> {
             "min_confidence must be between 0.0 and 1.0"
         );
     }
+    if let Some(profile) = &config.profile {
+        anyhow::ensure!(
+            Profile::parse(profile).is_some(),
+            "profile must be strict, balanced or relaxed (got `{profile}`)"
+        );
+    }
+    for (i, pi) in config.path_instructions.iter().enumerate() {
+        anyhow::ensure!(
+            !pi.path.trim().is_empty() && !pi.instructions.trim().is_empty(),
+            "path_instructions[{i}] needs both `path` and `instructions`"
+        );
+        globset::Glob::new(pi.path.trim()).map_err(|e| {
+            anyhow::anyhow!("path_instructions[{i}]: invalid glob `{}`: {e}", pi.path)
+        })?;
+    }
     for stage in config.llm.stage_models.keys() {
         anyhow::ensure!(
             crate::orchestrator::STAGE_IDS.contains(&stage.as_str()),
@@ -330,6 +443,23 @@ pub fn load_from_dir(dir: &Path) -> Result<Option<LoadedConfig>> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn profiles_and_path_instructions_are_validated() {
+        let cfg = parse("profile: strict\npath_instructions:\n  - path: \"src/api/**\"\n    instructions: check auth\nlabels: true\n").unwrap();
+        assert_eq!(cfg.profile.as_deref(), Some("strict"));
+        assert_eq!(cfg.path_instructions.len(), 1);
+        assert!(cfg.labels && !cfg.approve_on_clean && !cfg.skip_drafts);
+        assert_eq!(Profile::parse("chill"), Some(Profile::Relaxed));
+        assert_eq!(Profile::Relaxed.max_comments(), Some(10));
+        assert!(parse("profile: yolo\n").is_err());
+        assert!(parse("path_instructions:\n  - path: \"[\"\n    instructions: x\n").is_err());
+        assert!(
+            parse("path_instructions:\n  - path: \"src/**\"\n").is_err(),
+            "instructions required"
+        );
+        assert!(unknown_keys("profile: relaxed\nskip_drafts: true\n").is_empty());
+    }
 
     #[test]
     fn stage_models_and_prices_are_validated() {

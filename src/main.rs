@@ -443,7 +443,6 @@ enum Commands {
         review: ReviewArgs,
     },
 
-    /// Review a GitLab merge request (gitlab.com or self-hosted)
     /// Handle a `/altanix …` command from a pull request comment (GitHub Actions `issue_comment` event)
     PrCommand {
         /// Event payload (default: $GITHUB_EVENT_PATH)
@@ -455,6 +454,7 @@ enum Commands {
         github_token: Option<String>,
     },
 
+    /// Review a GitLab merge request (gitlab.com or self-hosted)
     ReviewMr {
         /// Project id or URL-encoded path (group/repo)
         #[arg(long)]

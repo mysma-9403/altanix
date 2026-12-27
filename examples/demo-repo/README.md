@@ -19,3 +19,5 @@ altanix scan --diff-file examples/demo-repo/PR_WALKTHROUGH.diff --llm-provider n
 
 Add `--mock` to see the LLM stages with canned answers, or set
 `GEMINI_API_KEY` / `LLM_BASE_URL` for a real model.
+
+<!-- smoke test of the comment commands; safe to remove -->

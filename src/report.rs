@@ -145,9 +145,14 @@ fn category_class(category: &CommentCategory) -> &'static str {
 }
 
 const STYLE: &str = r#"
-:root { color-scheme: dark; --bg:#0b1220; --panel:#111a2e; --line:#223049; --text:#e6edf7; --muted:#9fb0c8; --accent:#5eead4; }
+:root { color-scheme: dark; --bg:#0b1220; --panel:#111a2e; --line:#223049; --text:#e6edf7; --muted:#9fb0c8; --accent:#5eead4; --code-bg:#060b16; --code:#a7f3d0; }
+@media (prefers-color-scheme: light) {
+  :root { color-scheme: light; --bg:#f5f7fb; --panel:#ffffff; --line:#d8e0ec; --text:#0f172a; --muted:#52627a; --accent:#0f766e; --code-bg:#0f172a; --code:#a7f3d0; }
+  .ok { color:#166534; border-color:#86efac; background:#f0fdf4; } .bad { color:#991b1b; border-color:#fca5a5; background:#fef2f2; }
+}
 * { box-sizing: border-box; }
-body { margin:0; background:var(--bg); color:var(--text); font: 15px/1.55 ui-sans-serif, system-ui, -apple-system, "Segoe UI", Roboto, sans-serif; }
+html { -webkit-text-size-adjust: 100%; }
+body { margin:0; background:var(--bg); color:var(--text); font: 15px/1.55 ui-sans-serif, system-ui, -apple-system, "Segoe UI", Roboto, sans-serif; overflow-wrap: anywhere; }
 main { max-width: 1040px; margin: 0 auto; padding: 32px 20px 64px; }
 header { display:flex; flex-wrap:wrap; justify-content:space-between; align-items:center; gap:12px; border-bottom:1px solid var(--line); padding-bottom:18px; margin-bottom:24px; }
 h1 { font-size: 20px; margin:0; } h1 small { display:block; color:var(--muted); font-weight:400; font-size:13px; margin-top:4px; font-family: ui-monospace, SFMono-Regular, Menlo, monospace; }
@@ -166,12 +171,33 @@ h2 { font-size: 15px; letter-spacing:.04em; text-transform:uppercase; color:var(
 .tag.src { background:#1f2937; color:#cbd5e1; }
 .loc { font-family: ui-monospace, SFMono-Regular, Menlo, monospace; color:var(--text); }
 .body { white-space: pre-wrap; }
-pre { background:#060b16; border:1px solid var(--line); border-radius:10px; padding:12px 14px; overflow-x:auto; font: 13px/1.5 ui-monospace, SFMono-Regular, Menlo, monospace; color:#a7f3d0; margin:10px 0 0; }
+pre { background:var(--code-bg); border:1px solid var(--line); border-radius:10px; padding:12px 14px; overflow-x:auto; -webkit-overflow-scrolling: touch; font: 13px/1.5 ui-monospace, SFMono-Regular, Menlo, monospace; color:var(--code); margin:10px 0 0; max-width:100%; }
 table { width:100%; border-collapse: collapse; font-size: 13px; } th, td { text-align:left; padding:8px 10px; border-bottom:1px solid var(--line); vertical-align: top; } th { color:var(--muted); font-weight:600; }
 ul { margin: 6px 0 0 18px; padding:0; } li { margin: 3px 0; }
 details summary { cursor:pointer; color:var(--muted); } details[open] summary { margin-bottom: 8px; }
 footer { margin-top: 40px; color: var(--muted); font-size: 12px; text-align:center; }
 .muted { color: var(--muted); }
+.counts { display:flex; flex-wrap:wrap; gap:6px; margin: 0 0 14px; }
+.counts a { text-decoration:none; color:inherit; }
+.chip { display:inline-block; border:1px solid var(--line); border-radius:999px; padding:3px 10px; font-size:12px; font-weight:600; background:var(--panel); }
+.loc { overflow-wrap: anywhere; }
+/* Phones: one column, cards instead of tables, bigger tap targets. */
+@media (max-width: 640px) {
+  main { padding: 14px 12px 40px; }
+  header { flex-direction: column; align-items: flex-start; gap: 10px; padding-bottom: 12px; margin-bottom: 16px; }
+  h1 { font-size: 18px; } h1 small { font-size: 12px; }
+  h2 { font-size: 13px; margin: 20px 0 10px; }
+  .panel { padding: 12px 12px; border-radius: 10px; }
+  .meta { gap: 6px; font-size: 11px; }
+  .body { font-size: 14px; }
+  pre { font-size: 12px; padding: 10px; border-radius: 8px; }
+  table, thead, tbody, tr, th, td { display: block; width: 100%; }
+  thead { display: none; }
+  tr { border-bottom: 1px solid var(--line); padding: 8px 0; }
+  td { border: none; padding: 2px 0; }
+  td[data-label]::before { content: attr(data-label); display: block; color: var(--muted); font-size: 11px; letter-spacing: .04em; text-transform: uppercase; }
+  details summary { padding: 8px 0; min-height: 28px; }
+}
 "#;
 
 /// Renders the full HTML report.
@@ -251,8 +277,10 @@ pub fn generate_html_report(
         ));
         for f in &review.pr_summary.changes_table {
             html.push_str(&format!(
-                "<tr><td class=\"loc\">{}</td><td>{}</td></tr>",
+                "<tr><td class=\"loc\" data-label=\"{}\">{}</td><td data-label=\"{}\">{}</td></tr>",
+                escape_html(l.file),
                 escape_html(&f.file_path),
+                escape_html(l.description),
                 escape_html(&f.summary)
             ));
         }
@@ -271,12 +299,41 @@ pub fn generate_html_report(
         html.push_str("</ul></section>\n");
     }
 
-    // Findings.
+    // Findings, with a severity breakdown that is easy to scan on a phone.
     html.push_str(&format!(
-        "<h2>{} <span class=\"muted\">({})</span></h2>",
+        "<h2 id=\"findings\">{} <span class=\"muted\">({})</span></h2>",
         escape_html(l.findings),
         review.inline_comments.len()
     ));
+    if !review.inline_comments.is_empty() {
+        let count = |sev: Severity| {
+            review
+                .inline_comments
+                .iter()
+                .filter(|c| c.severity == sev)
+                .count()
+        };
+        let chips: Vec<String> = [
+            (Severity::Critical, "🟥"),
+            (Severity::High, "🟧"),
+            (Severity::Medium, "🟨"),
+            (Severity::Low, "🟦"),
+        ]
+        .into_iter()
+        .filter_map(|(sev, icon)| {
+            let n = count(sev.clone());
+            (n > 0).then(|| {
+                format!(
+                    "<span class=\"chip\">{icon} {n} {}</span>",
+                    escape_html(sev.as_str())
+                )
+            })
+        })
+        .collect();
+        if !chips.is_empty() {
+            html.push_str(&format!("<div class=\"counts\">{}</div>", chips.join("")));
+        }
+    }
     if review.inline_comments.is_empty() {
         html.push_str(&format!(
             "<section class=\"panel muted\">{}</section>\n",
@@ -430,7 +487,10 @@ mod tests {
                 walkthrough: "<script>alert(1)</script>".into(),
                 key_changes: vec![],
                 modifications: vec![],
-                changes_table: vec![],
+                changes_table: vec![crate::models::FileChangeSummary {
+                    file_path: "src/a.rs".into(),
+                    summary: "adds <b>bold</b> handling".into(),
+                }],
                 risk_score: 8,
                 mermaid_blast_radius: None,
                 hot_path_alerts: vec![],
@@ -473,5 +533,18 @@ mod tests {
         );
         let pl = generate_html_report(&review, "PR #1", "pl");
         assert!(pl.contains("Ocena ryzyka"));
+        assert!(
+            html.contains("@media (max-width: 640px)"),
+            "phone layout present"
+        );
+        assert!(
+            html.contains("prefers-color-scheme: light"),
+            "light theme present"
+        );
+        assert!(
+            html.contains("data-label="),
+            "table cells carry labels for the card layout"
+        );
+        assert!(html.contains("id=\"findings\"") && html.contains("class=\"chip\""));
     }
 }

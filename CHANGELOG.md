@@ -6,6 +6,19 @@ All notable changes to this project are documented here. The format follows
 
 ## [Unreleased]
 
+### Changed
+- The HTML report fits a phone: single column, tables become labelled cards, code blocks
+  scroll, a light theme follows the system setting, and severity chips sit above the findings.
+- GitHub summaries fold the file table (more than 8 files), hot-path alerts (more than 5) and
+  the blast-radius diagram into collapsible sections so the comment reads well on mobile.
+
+### Removed
+- The paid-service leftovers of the optional self-hosted bot (`server` feature): Stripe
+  billing endpoints, plans, trials and the paywall, plan-based model routing, and API keys
+  stored per installation (BYOK). A self-hosted Altanix is a plain GitHub App bot that uses
+  the server-wide model key from the environment; tenant records written by older versions
+  still load.
+
 ## [0.5.0] - 2026-12-27
 
 ### Added

@@ -30,6 +30,10 @@ pub struct SummaryOptions<'a> {
 }
 
 /// Hidden marker carrying the reviewed commit: `<!-- altanix-head: <sha> -->`.
+/// Above these sizes, sections fold into `<details>` so the comment stays readable on phones.
+pub const FOLD_FILES_ABOVE: usize = 8;
+pub const FOLD_ALERTS_ABOVE: usize = 5;
+
 pub const HEAD_MARKER_PREFIX: &str = "<!-- altanix-head: ";
 
 /// The commit recorded in an earlier review body, if any.
@@ -332,32 +336,63 @@ pub fn render_review_markdown(
     if let Some(mermaid) = &review.pr_summary.mermaid_blast_radius
         && !mermaid.trim().is_empty()
     {
-        md.push_str(s.blast);
-        md.push_str("\n```mermaid\n");
-        md.push_str(mermaid.trim());
-        md.push_str("\n```\n\n");
+        // Diagrams are wide; folded by default so the summary reads well on a phone.
+        md.push_str(&format!(
+            "<details>\n<summary>{}</summary>\n\n```mermaid\n{}\n```\n\n</details>\n\n",
+            s.blast.trim_start_matches('#').trim(),
+            mermaid.trim()
+        ));
     }
 
     if !review.pr_summary.hot_path_alerts.is_empty() {
-        md.push_str(s.hot_path);
-        md.push('\n');
+        let folded = review.pr_summary.hot_path_alerts.len() > FOLD_ALERTS_ABOVE;
+        if folded {
+            md.push_str(&format!(
+                "<details>\n<summary>{} ({})</summary>\n\n",
+                s.hot_path.trim_start_matches('#').trim(),
+                review.pr_summary.hot_path_alerts.len()
+            ));
+        } else {
+            md.push_str(s.hot_path);
+            md.push('\n');
+        }
         for alert in &review.pr_summary.hot_path_alerts {
             md.push_str(&format!("- {alert}\n"));
+        }
+        if folded {
+            md.push_str("\n</details>\n");
         }
         md.push('\n');
     }
 
     if !review.pr_summary.changes_table.is_empty() {
-        md.push_str(&format!(
-            "{}\n| {} | {} |\n| :--- | :--- |\n",
-            s.files, s.file_col, s.desc_col
-        ));
+        // Long tables are a chore on a phone: past a few files the table folds.
+        let folded = review.pr_summary.changes_table.len() > FOLD_FILES_ABOVE;
+        if folded {
+            md.push_str(&format!(
+                "<details>\n<summary>{} ({})</summary>\n\n",
+                s.files.trim_start_matches('#').trim(),
+                review.pr_summary.changes_table.len()
+            ));
+            md.push_str(&format!(
+                "| {} | {} |\n| :--- | :--- |\n",
+                s.file_col, s.desc_col
+            ));
+        } else {
+            md.push_str(&format!(
+                "{}\n| {} | {} |\n| :--- | :--- |\n",
+                s.files, s.file_col, s.desc_col
+            ));
+        }
         for change in &review.pr_summary.changes_table {
             md.push_str(&format!(
                 "| `{}` | {} |\n",
                 change.file_path,
                 change.summary.replace('|', "\\|")
             ));
+        }
+        if folded {
+            md.push_str("\n</details>\n");
         }
         md.push('\n');
     }
@@ -591,6 +626,56 @@ mod tests {
         assert!(md.contains(PROJECT_URL));
         assert!(md.contains("🟥 1 critical"));
         assert!(!md.contains("Upgrade"));
+    }
+
+    #[test]
+    fn long_sections_fold_for_small_screens() {
+        let mut r = review();
+        r.pr_summary.changes_table = (0..FOLD_FILES_ABOVE + 1)
+            .map(|i| crate::models::FileChangeSummary {
+                file_path: format!("src/f{i}.rs"),
+                summary: "changed".into(),
+            })
+            .collect();
+        r.pr_summary.hot_path_alerts = (0..FOLD_ALERTS_ABOVE + 1)
+            .map(|i| format!("alert {i}"))
+            .collect();
+        r.pr_summary.mermaid_blast_radius = Some("graph TD; A-->B".into());
+        let md = render_review_markdown(
+            &r,
+            &SummaryOptions {
+                language: "en",
+                revision: 1,
+                footer: false,
+                ..Default::default()
+            },
+        );
+        assert!(md.matches("<details>").count() >= 3, "{md}");
+        assert!(
+            md.contains("<summary>📁 File changes (9)</summary>"),
+            "{md}"
+        );
+        assert!(md.contains("<summary>🗺️ Blast radius</summary>"));
+        assert!(md.contains("```mermaid\ngraph TD; A-->B\n```"));
+
+        let mut small = review();
+        small.pr_summary.changes_table = vec![crate::models::FileChangeSummary {
+            file_path: "a.rs".into(),
+            summary: "x".into(),
+        }];
+        let md = render_review_markdown(
+            &small,
+            &SummaryOptions {
+                language: "en",
+                revision: 1,
+                footer: false,
+                ..Default::default()
+            },
+        );
+        assert!(
+            md.contains("### 📁 File changes\n| File |"),
+            "small tables stay open: {md}"
+        );
     }
 
     #[test]

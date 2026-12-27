@@ -271,7 +271,7 @@ Review the staged diff before every commit with [pre-commit](https://pre-commit.
 ```yaml
 repos:
   - repo: https://github.com/mysma-9403/altanix
-    rev: v0.4.0
+    rev: v0.5.0
     hooks:
       - id: altanix          # uses the altanix binary on PATH
       # - id: altanix-cargo  # or let pre-commit build it with cargo

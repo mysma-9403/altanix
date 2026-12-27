@@ -6,6 +6,8 @@ All notable changes to this project are documented here. The format follows
 
 ## [Unreleased]
 
+## [0.5.0] - 2026-12-27
+
 ### Added
 - Pull request commands (GitHub Actions `issue_comment` events): `/altanix review`,
   `/altanix ask <question>` (answers grounded in the diff with file:line citations) and

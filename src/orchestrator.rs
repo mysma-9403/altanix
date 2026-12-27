@@ -582,27 +582,23 @@ impl ReviewOrchestrator {
         self.run(raw_diff, &opts).await
     }
 
+    /// Runs the pipeline for a pull request of a self-hosted installation. Every
+    /// installation uses the server-wide model and credentials; only the language,
+    /// the confidence threshold and the custom rules come from the tenant record.
     #[cfg(feature = "server")]
     pub async fn run_pipeline_for_pr(
         &self,
         raw_diff: &str,
         tenant: &crate::tenant::TenantConfig,
-        custom_key: Option<&str>,
         repo_context: Option<&crate::repo_context::RepoContext>,
         pull_number: u64,
         head_sha: &str,
     ) -> Result<PullRequestReviewOutput> {
-        let model = match tenant.plan {
-            crate::tenant::TenantPlan::Enterprise => Some("gemini-pro-latest"),
-            _ => None,
-        };
         info!(
-            tenant = %tenant.tenant_id, plan = ?tenant.plan, language = %tenant.language, pull_number, head_sha,
+            tenant = %tenant.tenant_id, language = %tenant.language, pull_number, head_sha,
             "running review pipeline for tenant"
         );
         let mut opts = PipelineOptions::new(&tenant.language, tenant.min_confidence_score);
-        opts.model_override = model;
-        opts.api_key_override = custom_key;
         opts.repo_context = repo_context;
         opts.pull_number = pull_number;
         opts.head_sha = head_sha;

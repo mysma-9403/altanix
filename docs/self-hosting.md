@@ -6,6 +6,13 @@ same review pipeline as the CLI and publishes the result as the bot account.
 It also exposes a small dashboard and remembers rules taught with
 `@your-bot learn: rule` comments.
 
+The self-hosted bot has no plans, trials or billing: every installation is
+active as soon as the GitHub App is installed, and every review uses the
+server-wide model key (`GEMINI_API_KEY`, or `LLM_BASE_URL` with
+`LLM_API_KEY`). Installations cannot store their own model keys; per-installation
+settings are limited to the comment language, the confidence threshold and
+custom security rules.
+
 The CLI, the GitHub Action and the MCP server do not need it.
 
 ## Build and run
@@ -45,11 +52,10 @@ docker compose up -d
 | `GITHUB_APP_ID` | App ID |
 | `GITHUB_APP_PRIVATE_KEY_PATH` | Path to the `.pem` file |
 | `GITHUB_WEBHOOK_SECRET` | Webhook secret (comma-separated list accepted during rotation) |
-| `GEMINI_API_KEY` | Platform-wide model key; installations may bring their own |
+| `GEMINI_API_KEY` | Server-wide model key, used for every installation |
 | `LLM_BASE_URL`, `LLM_MODEL`, `LLM_API_KEY` | OpenAI-compatible endpoint used before Gemini |
 | `ALTANIX_DATA_DIR` | Persistent state (tenants, repository memory); default `data` |
 | `ALTANIX_RECORD_TRAINING_DATA` | `1` to record model inputs and outputs for later fine-tuning; off by default |
-| `STRIPE_SECRET_KEY`, `STRIPE_WEBHOOK_SECRET` | Only if you use the optional billing endpoints |
 | `RUST_LOG` | Log filter, e.g. `warn,altanix=info` |
 
 Keep the private key and secrets out of the repository (`.gitignore` already

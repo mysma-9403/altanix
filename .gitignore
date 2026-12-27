@@ -24,3 +24,5 @@ altanix-compliance.html
 .vscode/
 .DS_Store
 *.log
+# Claude Code worktrees and local state
+.claude/

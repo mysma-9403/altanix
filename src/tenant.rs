@@ -6,7 +6,7 @@ use std::sync::Arc;
 use tokio::sync::RwLock;
 use uuid::Uuid;
 
-/// Normalizes an e-mail address (prevents alias tricks and repeated trial sign-ups)
+/// Normalizes an e-mail address (prevents alias tricks and duplicate sign-ups)
 pub fn normalize_email(email: &str) -> Result<String, &'static str> {
     let email = email.trim().to_lowercase();
     let parts: Vec<&str> = email.split('@').collect();
@@ -15,7 +15,7 @@ pub fn normalize_email(email: &str) -> Result<String, &'static str> {
     }
     let (mut local, mut domain) = (parts[0].to_string(), parts[1].to_string());
 
-    // 1. Strip '+' subaddressing (e.g. 'jan.kowalski+trial14@gmail.com' -> 'jan.kowalski')
+    // 1. Strip '+' subaddressing (e.g. 'jan.kowalski+newsletter@gmail.com' -> 'jan.kowalski')
     if let Some(idx) = local.find('+') {
         local = local[..idx].to_string();
     }
@@ -168,45 +168,7 @@ pub fn hash_password(password: &str, salt: &str) -> String {
     hex::encode(hasher.finalize())
 }
 
-#[derive(Debug, Clone, Copy, Serialize, Deserialize, PartialEq, Eq)]
-#[serde(rename_all = "SCREAMING_SNAKE_CASE")]
-pub enum TenantPlan {
-    Starter,    // Starter OSS ($10/month)
-    Team,       // Pro Team ($20/developer/month)
-    Enterprise, // Enterprise Deep AI ($50/developer/month)
-    #[serde(alias = "OPEN_SOURCE_FREE")]
-    OpenSourceFree, // Backward-compatibility alias
-}
-
-impl TenantPlan {
-    pub fn display_name(&self) -> &'static str {
-        match self {
-            TenantPlan::Starter | TenantPlan::OpenSourceFree => "Starter OSS ($10/month)",
-            TenantPlan::Team => "Pro Team ($20/developer/month)",
-            TenantPlan::Enterprise => "Enterprise Deep AI ($50/developer/month)",
-        }
-    }
-
-    #[allow(dead_code)]
-    pub fn code(&self) -> &'static str {
-        match self {
-            TenantPlan::Starter | TenantPlan::OpenSourceFree => "starter",
-            TenantPlan::Team => "team",
-            TenantPlan::Enterprise => "enterprise",
-        }
-    }
-
-    pub fn from_str_lenient(s: &str) -> Self {
-        match s.to_lowercase().trim() {
-            "starter" | "oss" | "starter_oss" | "opensourcefree" => TenantPlan::Starter,
-            "pro" | "team" | "pro_team" => TenantPlan::Team,
-            "enterprise" | "deep" | "deep_ai" => TenantPlan::Enterprise,
-            _ => TenantPlan::Starter,
-        }
-    }
-}
-
-/// User account registered in the SaaS system
+/// User account registered through the dashboard (one per organization)
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct UserAccount {
     pub id: String,
@@ -216,39 +178,19 @@ pub struct UserAccount {
     pub salt: String,
     pub organization_name: String,
     pub tenant_id: String,
-    pub plan: TenantPlan,
-    pub trial_granted: bool,
-    pub trial_used: bool,
     pub created_at: chrono::DateTime<chrono::Utc>,
-    #[serde(default)]
-    pub lifetime: bool,
 }
 
-/// Persistent ledger of granted trial periods (Anti-Abuse Ledger)
-#[derive(Debug, Clone, Serialize, Deserialize)]
-pub struct TrialLedgerRecord {
-    pub canonical_email: String,
-    pub original_email: String,
-    pub user_id: String,
-    pub tenant_id: String,
-    pub plan_granted: TenantPlan,
-    pub trial_started_at: chrono::DateTime<chrono::Utc>,
-    pub expires_at: chrono::DateTime<chrono::Utc>,
-}
-
-/// Tenant configuration supporting the BYOK (Bring Your Own Key) model
+/// Per-installation configuration of the self-hosted bot.
+///
+/// Records written by older versions may still carry `plan`, `trial_*`, `lifetime`,
+/// `gemini_api_key` or `openai_api_key` fields; serde ignores unknown fields, so those
+/// records keep loading and the obsolete values are dropped on the next save.
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct TenantConfig {
     /// Globally unique, secure UUID v4 identifier (protects against IDOR attacks and ID guessing)
     pub tenant_id: String,
     pub name: String,
-    pub plan: TenantPlan,
-    /// Customer's own Google Gemini key (BYOK)
-    #[serde(skip_serializing_if = "Option::is_none")]
-    pub gemini_api_key: Option<String>,
-    /// Customer's own OpenAI key (BYOK)
-    #[serde(skip_serializing_if = "Option::is_none")]
-    pub openai_api_key: Option<String>,
     /// Custom GitHub access token (if different from the app's default token)
     #[serde(skip_serializing_if = "Option::is_none")]
     pub custom_github_token: Option<String>,
@@ -261,7 +203,7 @@ pub struct TenantConfig {
     /// Preferred language for comments and reports (e.g. "en", "pl", "de", "es", "fr", "auto"; default "en")
     #[serde(default = "default_language")]
     pub language: String,
-    /// Organization registration date (used for the 14-day free trial)
+    /// Organization registration date
     #[serde(default = "chrono::Utc::now")]
     pub created_at: chrono::DateTime<chrono::Utc>,
     /// E-mail address of the account owner
@@ -270,19 +212,6 @@ pub struct TenantConfig {
     /// Normalized e-mail address (anti-abuse)
     #[serde(skip_serializing_if = "Option::is_none")]
     pub canonical_email: Option<String>,
-    /// Whether the 14-day trial has already been used or has expired
-    #[serde(default)]
-    pub trial_used: bool,
-    /// Whether the free 14-day trial was granted to this account
-    #[serde(default = "default_true")]
-    pub trial_granted: bool,
-    /// Whether the account holds a perpetual lifetime license (e.g. Founder / Lifetime Enterprise)
-    #[serde(default)]
-    pub lifetime: bool,
-}
-
-fn default_true() -> bool {
-    true
 }
 
 fn default_language() -> String {
@@ -294,21 +223,6 @@ fn default_min_confidence() -> f64 {
 }
 
 impl TenantConfig {
-    /// Computes the number of days left in the 14-day trial period
-    pub fn trial_days_left(&self) -> i64 {
-        if !self.trial_granted || self.trial_used {
-            return 0;
-        }
-        let elapsed = chrono::Utc::now()
-            .signed_duration_since(self.created_at)
-            .num_days();
-        (14 - elapsed).max(0)
-    }
-
-    pub fn is_trial_active(&self) -> bool {
-        self.trial_granted && !self.trial_used && self.trial_days_left() > 0
-    }
-
     /// Builds a precise language directive for LLM models
     #[allow(dead_code)]
     pub fn get_language_directive(&self) -> &'static str {
@@ -327,48 +241,45 @@ pub struct TenantStore {
     installation_to_uuid: Arc<RwLock<HashMap<u64, Uuid>>>,
     // Map: UUID -> TenantConfig
     tenants: Arc<RwLock<HashMap<Uuid, TenantConfig>>>,
-    // Platform-wide default key (for SaaS customers not using BYOK)
-    default_gemini_key: Option<String>,
     // User registry: canonical_email -> UserAccount
     users_by_email: Arc<RwLock<HashMap<String, UserAccount>>>,
     // User registry: user_id -> canonical_email
     users_by_id: Arc<RwLock<HashMap<String, String>>>,
-    // Global ledger of used trials: canonical_email -> TrialLedgerRecord
-    trial_records: Arc<RwLock<HashMap<String, TrialLedgerRecord>>>,
     // Active session tokens: session_token -> user_id
     sessions: Arc<RwLock<HashMap<String, String>>>,
     // Path to the persistence file
     storage_path: Option<String>,
 }
 
+/// On-disk layout of the store. Snapshots written by older versions also contain a
+/// `trials` ledger; serde ignores it when loading.
 #[derive(Debug, Clone, Serialize, Deserialize)]
 struct PersistentStoreSnapshot {
     tenants: Vec<TenantConfig>,
     users: Vec<UserAccount>,
-    trials: Vec<TrialLedgerRecord>,
     #[serde(default)]
     installations: Vec<(u64, String)>,
 }
 
+impl Default for TenantStore {
+    fn default() -> Self {
+        Self::new()
+    }
+}
+
 impl TenantStore {
-    pub fn new(default_gemini_key: Option<String>) -> Self {
-        Self::new_with_storage(
-            default_gemini_key,
-            Some("data/tenant_store.json".to_string()),
-        )
+    /// Opens the store persisted at `data/tenant_store.json`.
+    pub fn new() -> Self {
+        Self::new_with_storage(Some("data/tenant_store.json".to_string()))
     }
 
-    pub fn new_with_storage(
-        default_gemini_key: Option<String>,
-        storage_path: Option<String>,
-    ) -> Self {
+    /// Opens a store persisted at `storage_path` (`None` keeps everything in memory).
+    pub fn new_with_storage(storage_path: Option<String>) -> Self {
         let store = Self {
             installation_to_uuid: Arc::new(RwLock::new(HashMap::new())),
             tenants: Arc::new(RwLock::new(HashMap::new())),
-            default_gemini_key,
             users_by_email: Arc::new(RwLock::new(HashMap::new())),
             users_by_id: Arc::new(RwLock::new(HashMap::new())),
-            trial_records: Arc::new(RwLock::new(HashMap::new())),
             sessions: Arc::new(RwLock::new(HashMap::new())),
             storage_path,
         };
@@ -405,11 +316,6 @@ impl TenantStore {
                     users_email.insert(u.canonical_email.clone(), u);
                 }
             }
-            if let Ok(mut trials) = self.trial_records.try_write() {
-                for tr in snapshot.trials {
-                    trials.insert(tr.canonical_email.clone(), tr);
-                }
-            }
             if let Ok(mut inst_map) = self.installation_to_uuid.try_write() {
                 for (id, uuid_str) in snapshot.installations {
                     if let Ok(uuid) = Uuid::parse_str(&uuid_str) {
@@ -434,10 +340,6 @@ impl TenantStore {
             let u = self.users_by_email.read().await;
             u.values().cloned().collect()
         };
-        let trials: Vec<TrialLedgerRecord> = {
-            let tr = self.trial_records.read().await;
-            tr.values().cloned().collect()
-        };
         let installations: Vec<(u64, String)> = {
             let inst = self.installation_to_uuid.read().await;
             inst.iter().map(|(k, v)| (*k, v.to_string())).collect()
@@ -446,7 +348,6 @@ impl TenantStore {
         let snapshot = PersistentStoreSnapshot {
             tenants,
             users,
-            trials,
             installations,
         };
 
@@ -458,14 +359,13 @@ impl TenantStore {
         }
     }
 
-    /// Registers a new user with anti-abuse protection against trial farming
+    /// Registers a new dashboard user and creates the organization record for it
     pub async fn register_user(
         &self,
         email: &str,
         password: &str,
         organization_name: &str,
-        plan: TenantPlan,
-    ) -> Result<(UserAccount, TenantConfig, bool, String), String> {
+    ) -> Result<(UserAccount, TenantConfig), String> {
         // 1. Validate the format and normalize the e-mail address (strip Gmail dots and '+' aliases)
         let canonical = normalize_email(email)?;
         let original_email = email.trim().to_string();
@@ -493,45 +393,13 @@ impl TenantStore {
             }
         }
 
-        // 3. Anti-abuse check: has this canonical_email already taken the 14-day trial?
-        let (trial_granted, trial_used, message) = {
-            let trials = self.trial_records.read().await;
-            if let Some(prev) = trials.get(&canonical) {
-                // THIS ADDRESS HAS ALREADY USED THE 14-DAY TRIAL!
-                (
-                    false,
-                    true,
-                    format!(
-                        "Note: the e-mail address {} (or a linked alias) has already used the free 14-day trial (on {}). The account was created in paid mode — a subscription to the {} plan is required to run audits.",
-                        original_email,
-                        prev.trial_started_at.format("%d.%m.%Y"),
-                        plan.display_name()
-                    ),
-                )
-            } else {
-                // FIRST REGISTRATION OF THIS ADDRESS: grant the one-time 14-day trial
-                (
-                    true,
-                    false,
-                    format!(
-                        "Account created successfully! A one-time free 14-day trial has been granted for the {} plan.",
-                        plan.display_name()
-                    ),
-                )
-            }
-        };
-
-        // 4. Create the tenant UUID
+        // 3. Create the tenant UUID and the organization record
         let tenant_uuid = Uuid::new_v4();
         let tenant_id_str = tenant_uuid.to_string();
 
-        // 5. Create the TenantConfig
         let tenant_config = TenantConfig {
             tenant_id: tenant_id_str.clone(),
             name: org_name.clone(),
-            plan,
-            gemini_api_key: None,
-            openai_api_key: None,
             custom_github_token: None,
             custom_security_rules: Vec::new(),
             min_confidence_score: 0.85,
@@ -539,32 +407,25 @@ impl TenantStore {
             created_at: chrono::Utc::now(),
             user_email: Some(original_email.clone()),
             canonical_email: Some(canonical.clone()),
-            trial_used,
-            trial_granted,
-            lifetime: false,
         };
 
-        // 6. Hash the password with a unique cryptographic salt
+        // 4. Hash the password with a unique cryptographic salt
         let salt = Uuid::new_v4().to_string();
         let password_hash = hash_password(password, &salt);
         let user_id = Uuid::new_v4().to_string();
 
         let user = UserAccount {
             id: user_id.clone(),
-            email: original_email.clone(),
+            email: original_email,
             canonical_email: canonical.clone(),
             password_hash,
             salt,
             organization_name: org_name,
             tenant_id: tenant_id_str,
-            plan,
-            trial_granted,
-            trial_used,
             created_at: chrono::Utc::now(),
-            lifetime: false,
         };
 
-        // 7. Store in the registries
+        // 5. Store in the registries
         {
             let mut tenants_map = self.tenants.write().await;
             tenants_map.insert(tenant_uuid, tenant_config.clone());
@@ -573,29 +434,12 @@ impl TenantStore {
             let mut users_map = self.users_by_email.write().await;
             let mut users_id_map = self.users_by_id.write().await;
             users_map.insert(canonical.clone(), user.clone());
-            users_id_map.insert(user_id.clone(), canonical.clone());
-        }
-
-        // 8. If a trial was granted, record it in the persistent TrialLedger (so nobody can reset it after 14 days!)
-        if trial_granted {
-            let mut trials_map = self.trial_records.write().await;
-            trials_map.insert(
-                canonical.clone(),
-                TrialLedgerRecord {
-                    canonical_email: canonical.clone(),
-                    original_email: original_email.clone(),
-                    user_id: user_id.clone(),
-                    tenant_id: tenant_config.tenant_id.clone(),
-                    plan_granted: plan,
-                    trial_started_at: chrono::Utc::now(),
-                    expires_at: chrono::Utc::now() + chrono::Duration::days(14),
-                },
-            );
+            users_id_map.insert(user_id, canonical);
         }
 
         self.save_to_disk().await;
 
-        Ok((user, tenant_config, trial_granted, message))
+        Ok((user, tenant_config))
     }
 
     /// Authenticates a user (login)
@@ -651,17 +495,6 @@ impl TenantStore {
         users.get(&canonical).cloned()
     }
 
-    /// Checks whether the given e-mail (or any alias of it) has ever used a trial
-    #[allow(dead_code)]
-    pub async fn has_email_used_trial(&self, email: &str) -> bool {
-        if let Ok(canonical) = normalize_email(email) {
-            let trials = self.trial_records.read().await;
-            trials.contains_key(&canonical)
-        } else {
-            false
-        }
-    }
-
     /// Returns the existing tenant or creates a new record with a cryptographic UUID v4 for the GitHub App installation
     pub async fn get_or_create_tenant(&self, installation_id: u64) -> TenantConfig {
         {
@@ -679,9 +512,6 @@ impl TenantStore {
         let new_config = TenantConfig {
             tenant_id: new_uuid.to_string(),
             name: format!("Organization #{}", installation_id),
-            plan: TenantPlan::Starter,
-            gemini_api_key: None,
-            openai_api_key: None,
             custom_github_token: None,
             custom_security_rules: Vec::new(),
             min_confidence_score: 0.85,
@@ -689,9 +519,6 @@ impl TenantStore {
             created_at: chrono::Utc::now(),
             user_email: None,
             canonical_email: None,
-            trial_used: false,
-            trial_granted: true,
-            lifetime: false,
         };
 
         {
@@ -745,8 +572,6 @@ impl TenantStore {
 
         if let Some(existing) = map_tenants.get(&uuid) {
             config.created_at = existing.created_at;
-            config.plan = existing.plan;
-            config.lifetime = config.lifetime || existing.lifetime;
         }
 
         config.tenant_id = uuid.to_string();
@@ -756,7 +581,7 @@ impl TenantStore {
         self.save_to_disk().await;
     }
 
-    /// Updates a tenant configuration directly by UUID (preserving the subscription plan, which is protected against privilege escalation)
+    /// Updates a tenant configuration directly by UUID (the registration date and the owner's e-mail are preserved; the form cannot overwrite them)
     pub async fn update_tenant_by_uuid(
         &self,
         uuid_str: &str,
@@ -767,12 +592,8 @@ impl TenantStore {
         let mut map_tenants = self.tenants.write().await;
         if let Some(existing) = map_tenants.get(&uuid) {
             config.created_at = existing.created_at;
-            config.plan = existing.plan;
             config.user_email = existing.user_email.clone();
             config.canonical_email = existing.canonical_email.clone();
-            config.trial_used = existing.trial_used;
-            config.trial_granted = existing.trial_granted;
-            config.lifetime = existing.lifetime;
         } else {
             return Err("No organization found for the given UUID");
         }
@@ -780,52 +601,6 @@ impl TenantStore {
         drop(map_tenants);
         self.save_to_disk().await;
         Ok(config)
-    }
-
-    /// Resolves the LLM API key for the given installation_id, honouring BYOK
-    pub async fn resolve_gemini_key(&self, installation_id: u64) -> Option<String> {
-        let tenant = self.get_or_create_tenant(installation_id).await;
-        if let Some(byok_key) = tenant.gemini_api_key {
-            return Some(byok_key);
-        }
-        self.default_gemini_key.clone()
-    }
-
-    /// Activates or upgrades a tenant's paid subscription after a successful Stripe payment
-    pub async fn upgrade_tenant_subscription(&self, identifier: &str, plan: TenantPlan) -> bool {
-        let clean = identifier
-            .trim()
-            .trim_start_matches("alt_live_")
-            .trim_start_matches("alt_test_");
-        let mut map_tenants = self.tenants.write().await;
-
-        // 1. Look up directly by UUID
-        if let Ok(uuid) = Uuid::parse_str(clean)
-            && let Some(tenant) = map_tenants.get_mut(&uuid)
-        {
-            tenant.plan = plan;
-            tenant.trial_granted = true;
-            drop(map_tenants);
-            self.save_to_disk().await;
-            return true;
-        }
-
-        // 2. If not a UUID, look up by the user's e-mail address
-        let clean_lower = clean.to_lowercase();
-        for tenant in map_tenants.values_mut() {
-            if tenant.user_email.as_deref().map(|e| e.to_lowercase()) == Some(clean_lower.clone())
-                || tenant.canonical_email.as_deref().map(|e| e.to_lowercase())
-                    == Some(clean_lower.clone())
-            {
-                tenant.plan = plan;
-                tenant.trial_granted = true;
-                drop(map_tenants);
-                self.save_to_disk().await;
-                return true;
-            }
-        }
-
-        false
     }
 }
 
@@ -849,7 +624,7 @@ mod tests {
 
         // Gmail with dots and a plus alias
         assert_eq!(
-            normalize_email("J.a.n.K.o.w.a.l.s.k.i+trial@gmail.com").unwrap(),
+            normalize_email("J.a.n.K.o.w.a.l.s.k.i+newsletter@gmail.com").unwrap(),
             "jankowalski@gmail.com"
         );
 
@@ -873,46 +648,37 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn test_prevent_trial_abuse_on_email_alias() {
-        let store = TenantStore::new_with_storage(None, None);
+    async fn test_register_user_rejects_duplicates_and_aliases() {
+        let store = TenantStore::new_with_storage(None);
 
-        // 1. First registration: jan.kowalski@gmail.com on the Starter plan
+        // 1. First registration creates the account and its organization record
         let res1 = store
-            .register_user(
-                "jan.kowalski@gmail.com",
-                "SuperHaslo123!",
-                "Kowalski Dev",
-                TenantPlan::Starter,
-            )
+            .register_user("jan.kowalski@gmail.com", "SuperHaslo123!", "Kowalski Dev")
             .await;
         assert!(res1.is_ok());
-        let (user1, tenant1, trial_granted1, _) = res1.unwrap();
-        assert!(
-            trial_granted1,
-            "Pierwsza rejestracja powinna otrzymać 14-dniowy trial"
+        let (user1, tenant1) = res1.unwrap();
+        assert_eq!(tenant1.name, "Kowalski Dev");
+        assert_eq!(
+            tenant1.user_email.as_deref(),
+            Some("jan.kowalski@gmail.com")
         );
-        assert!(tenant1.is_trial_active());
-        assert_eq!(tenant1.trial_days_left(), 14);
+        assert_eq!(user1.tenant_id, tenant1.tenant_id);
 
         // 2. Registering the same e-mail again -> error, account already exists
         let res_dup = store
-            .register_user(
-                "jan.kowalski@gmail.com",
-                "InneHaslo123!",
-                "Klon",
-                TenantPlan::Starter,
-            )
+            .register_user("jan.kowalski@gmail.com", "InneHaslo123!", "Klon")
             .await;
         assert!(res_dup.is_err());
 
-        // 3. Gaming attempt: registration with dots and a '+nowytrial' alias
-        // 'j.a.n.k.o.w.a.l.s.k.i+nowytrial@gmail.com'
-        // The system must detect that this is the same normalized address 'jankowalski@gmail.com'!
-        assert!(
-            store
-                .has_email_used_trial("j.a.n.k.o.w.a.l.s.k.i+nowytrial@gmail.com")
-                .await
-        );
+        // 3. Dots and a '+' alias normalize to the same address and are rejected as well
+        let res_alias = store
+            .register_user(
+                "j.a.n.k.o.w.a.l.s.k.i+nowy@gmail.com",
+                "InneHaslo123!",
+                "Klon",
+            )
+            .await;
+        assert!(res_alias.is_err());
 
         // Login authentication
         let auth_res = store
@@ -935,7 +701,7 @@ mod tests {
 
     #[tokio::test]
     async fn test_tenant_language_defaults_and_override() {
-        let store = TenantStore::new_with_storage(None, None);
+        let store = TenantStore::new_with_storage(None);
         let default_config = store.get_tenant(999).await;
         assert_eq!(default_config.language, "en");
 
@@ -950,7 +716,7 @@ mod tests {
 
     #[tokio::test]
     async fn test_tenant_uuid_generation_and_lookup() {
-        let store = TenantStore::new_with_storage(None, None);
+        let store = TenantStore::new_with_storage(None);
         let tenant = store.get_or_create_tenant(12345).await;
 
         let parsed = Uuid::parse_str(&tenant.tenant_id);
@@ -975,67 +741,119 @@ mod tests {
         let after_update = store.get_tenant_by_uuid(&tenant.tenant_id).await.unwrap();
         assert_eq!(after_update.name, "Acme Corp Secure");
         assert_eq!(after_update.created_at, tenant.created_at);
-        assert_eq!(after_update.trial_days_left(), 14);
-        assert!(after_update.is_trial_active());
-
-        // Plan upgrade via Stripe
-        let upgraded = store
-            .upgrade_tenant_subscription(&tenant.tenant_id, TenantPlan::Team)
-            .await;
-        assert!(upgraded);
-        let after_stripe = store.get_tenant_by_uuid(&tenant.tenant_id).await.unwrap();
-        assert_eq!(after_stripe.plan, TenantPlan::Team);
-        assert!(after_stripe.trial_granted);
     }
 
-    #[tokio::test]
-    async fn test_lifetime_enterprise_preserved_across_config_update() {
-        let store = TenantStore::new(None);
-        // 1. Backward compatibility: JSON without a `lifetime` field should yield `lifetime == false`
+    #[test]
+    fn test_legacy_tenant_record_with_plan_trial_and_keys_still_parses() {
+        // Records written by the former SaaS carried plan, trial and BYOK fields.
+        // They must keep loading; the unknown fields are ignored and never written back.
         let legacy_json = r#"{
             "tenant_id": "11111111-1111-1111-1111-111111111111",
             "name": "Legacy Org",
-            "plan": "STARTER",
-            "custom_security_rules": [],
-            "min_confidence_score": 0.85,
-            "language": "pl"
-        }"#;
-        let legacy_cfg: TenantConfig =
-            serde_json::from_str(legacy_json).expect("Should deserialize legacy JSON");
-        assert!(!legacy_cfg.lifetime);
-
-        // 2. Deserialize an account with lifetime: true and plan: ENTERPRISE
-        let lifetime_json = r#"{
-            "tenant_id": "22222222-2222-2222-2222-222222222222",
-            "name": "Founder Enterprise",
             "plan": "ENTERPRISE",
-            "custom_security_rules": [],
-            "min_confidence_score": 0.85,
+            "gemini_api_key": "AIza-legacy-key",
+            "openai_api_key": "sk-legacy-key",
+            "custom_security_rules": ["No raw SQL"],
+            "min_confidence_score": 0.9,
             "language": "pl",
+            "created_at": "2025-01-02T03:04:05Z",
+            "user_email": "owner@example.com",
+            "trial_used": true,
+            "trial_granted": true,
+            "trial_ends_at": "2025-01-16T03:04:05Z",
             "lifetime": true
         }"#;
-        let lifetime_cfg: TenantConfig =
-            serde_json::from_str(lifetime_json).expect("Should deserialize lifetime JSON");
-        assert!(lifetime_cfg.lifetime);
-        assert_eq!(lifetime_cfg.plan, TenantPlan::Enterprise);
+        let cfg: TenantConfig =
+            serde_json::from_str(legacy_json).expect("legacy tenant record must deserialize");
+        assert_eq!(cfg.tenant_id, "11111111-1111-1111-1111-111111111111");
+        assert_eq!(cfg.name, "Legacy Org");
+        assert_eq!(cfg.language, "pl");
+        assert!((cfg.min_confidence_score - 0.9).abs() < f64::EPSILON);
+        assert_eq!(cfg.custom_security_rules, vec!["No raw SQL".to_string()]);
+        assert_eq!(cfg.user_email.as_deref(), Some("owner@example.com"));
 
-        // 3. Saving via update_tenant_by_uuid must not clear `lifetime`
-        store.register_tenant(99901, lifetime_cfg.clone()).await;
-        let mut edited = store
-            .get_tenant_by_uuid(&lifetime_cfg.tenant_id)
+        let json = serde_json::to_string(&cfg).unwrap();
+        for removed in [
+            "plan",
+            "gemini_api_key",
+            "openai_api_key",
+            "trial_",
+            "lifetime",
+        ] {
+            assert!(
+                !json.contains(removed),
+                "{removed} must not be serialised any more"
+            );
+        }
+    }
+
+    #[tokio::test]
+    async fn test_legacy_store_snapshot_with_trials_ledger_still_loads() {
+        let dir = std::env::temp_dir().join(format!("altanix-tenant-{}", Uuid::new_v4()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let path = dir.join("tenant_store.json");
+        std::fs::write(
+            &path,
+            r#"{
+            "tenants": [{
+                "tenant_id": "22222222-2222-2222-2222-222222222222",
+                "name": "Snapshot Org",
+                "plan": "STARTER",
+                "gemini_api_key": "AIza-legacy",
+                "min_confidence_score": 0.85,
+                "language": "de",
+                "trial_granted": true,
+                "trial_used": false,
+                "lifetime": false
+            }],
+            "users": [{
+                "id": "user-1",
+                "email": "Owner@Example.com",
+                "canonical_email": "owner@example.com",
+                "password_hash": "hash",
+                "salt": "salt",
+                "organization_name": "Snapshot Org",
+                "tenant_id": "22222222-2222-2222-2222-222222222222",
+                "plan": "STARTER",
+                "trial_granted": true,
+                "trial_used": false,
+                "created_at": "2025-01-02T03:04:05Z",
+                "lifetime": false
+            }],
+            "trials": [{
+                "canonical_email": "owner@example.com",
+                "original_email": "Owner@Example.com",
+                "user_id": "user-1",
+                "tenant_id": "22222222-2222-2222-2222-222222222222",
+                "plan_granted": "STARTER",
+                "trial_started_at": "2025-01-02T03:04:05Z",
+                "expires_at": "2025-01-16T03:04:05Z"
+            }],
+            "installations": [[4242, "22222222-2222-2222-2222-222222222222"]]
+        }"#,
+        )
+        .unwrap();
+
+        let store = TenantStore::new_with_storage(Some(path.to_string_lossy().into_owned()));
+
+        let tenant = store
+            .get_tenant_by_uuid("22222222-2222-2222-2222-222222222222")
             .await
-            .unwrap();
-        edited.name = "Founder Enterprise Updated".to_string();
-        edited.lifetime = false; // attempted override via the form
-        let saved = store
-            .update_tenant_by_uuid(&lifetime_cfg.tenant_id, edited)
-            .await
-            .unwrap();
-        assert!(
-            saved.lifetime,
-            "Flaga lifetime musi pozostać zachowana przy zapisie konfiguracji"
-        );
-        assert_eq!(saved.plan, TenantPlan::Enterprise);
+            .expect("tenant from the legacy snapshot must load");
+        assert_eq!(tenant.name, "Snapshot Org");
+        assert_eq!(tenant.language, "de");
+
+        // The installation mapping survives too.
+        let by_installation = store.get_tenant(4242).await;
+        assert_eq!(by_installation.tenant_id, tenant.tenant_id);
+
+        // The user account is restored: registering the same address again is rejected.
+        let dup = store
+            .register_user("owner@example.com", "Password123!", "Any")
+            .await;
+        assert!(dup.is_err());
+
+        let _ = std::fs::remove_dir_all(&dir);
     }
 
     #[test]

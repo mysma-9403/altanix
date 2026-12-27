@@ -114,7 +114,6 @@ struct I18nContent {
     nav_features: &'static str,
     nav_arch: &'static str,
     nav_standards: &'static str,
-    nav_pricing: &'static str,
     nav_try: &'static str,
     nav_audit: &'static str,
     nav_faq: &'static str,
@@ -124,14 +123,13 @@ struct I18nContent {
     hero_title_line1: &'static str,
     hero_title_gradient: &'static str,
     hero_desc: &'static str,
-    cta_trial: &'static str,
     cta_try: &'static str,
     cta_audit: &'static str,
     cta_github_install: &'static str,
     cta_how_it_works: &'static str,
     stat_time: &'static str,
     stat_owasp: &'static str,
-    stat_byok: &'static str,
+    stat_sandbox: &'static str,
     stat_noise: &'static str,
     demo_pr_title: &'static str,
     demo_gate_status: &'static str,
@@ -230,51 +228,6 @@ struct I18nContent {
     demo_memory_badge: &'static str,
     demo_memory_cmd: &'static str,
     demo_memory_reply: &'static str,
-    pricing_title: &'static str,
-    pricing_subtitle: &'static str,
-    founding_banner_title: &'static str,
-    founding_banner_desc: &'static str,
-    founding_apply_btn: &'static str,
-    founding_trial_btn: &'static str,
-    tier1_badge: &'static str,
-    tier1_name: &'static str,
-    tier1_price: &'static str,
-    tier1_unit: &'static str,
-    tier1_desc: &'static str,
-    tier1_f1: &'static str,
-    tier1_f2: &'static str,
-    tier1_f3: &'static str,
-    tier1_f4: &'static str,
-    tier1_f5: &'static str,
-    tier1_f6: &'static str,
-    tier1_cta: &'static str,
-    tier2_badge: &'static str,
-    tier2_name: &'static str,
-    tier2_price: &'static str,
-    tier2_unit: &'static str,
-    tier2_desc: &'static str,
-    tier2_f1: &'static str,
-    tier2_f2: &'static str,
-    tier2_f3: &'static str,
-    tier2_f4: &'static str,
-    tier2_f5: &'static str,
-    tier2_f6: &'static str,
-    tier2_f7: &'static str,
-    tier2_cta: &'static str,
-    tier3_badge: &'static str,
-    tier3_name: &'static str,
-    tier3_price: &'static str,
-    tier3_unit: &'static str,
-    tier3_desc: &'static str,
-    tier3_f1: &'static str,
-    tier3_f2: &'static str,
-    tier3_f3: &'static str,
-    tier3_f4: &'static str,
-    tier3_f5: &'static str,
-    tier3_cta: &'static str,
-    fair_use_title: &'static str,
-    fair_use_desc: &'static str,
-    fair_use_sub: &'static str,
     faq_title: &'static str,
     faq1_q: &'static str,
     faq1_a: &'static str,
@@ -319,7 +272,6 @@ fn get_content(lang: Lang) -> I18nContent {
             nav_features: "Funkcje",
             nav_arch: "Architektura",
             nav_standards: "Standardy Jakości",
-            nav_pricing: "Cennik",
             nav_try: "Live Skaner",
             nav_audit: "Darmowy Audyt",
             nav_faq: "FAQ",
@@ -329,14 +281,13 @@ fn get_content(lang: Lang) -> I18nContent {
             hero_title_line1: "Architektoniczny Code Review.",
             hero_title_gradient: "Żadnych kompromisów w kodzie.",
             hero_desc: "<strong>Altanix</strong> oddziela lekki <strong>Control Plane</strong> od odizolowanego <strong>Ephemeral Sandboxed Runnera</strong> (brak wykonywania niezaufanego kodu w API, blokada egressu sieciowego, limity CPU/RAM, redakcja sekretów). Łączy <strong>Semantic Code Graph (Blast Radius &amp; Adapter Provenance: NativeCompilerApi / LanguageServer / TreeSitterAst)</strong>, <strong>7-Wymiarowy Model Ryzyka AppSec</strong> oraz <strong>Kontrakty Architektoniczne (observe-only / warning / enforce)</strong>. Zamiast obiecywać „zero false positives”, mierzalnie redukujemy szum na wersjonowanym benchmarku (<strong>Dev vs Holdout Split, p50/p95</strong>) i rozróżniamy hipotezę od potwierdzonej ścieżki (<code>candidate → path_confirmed → reproduced → regression_tested</code>).",
-            cta_trial: "Wypróbuj przez 14 Dni za Darmo",
             cta_try: "Przetestuj Live PR Skaner (0 rejestracji)",
             cta_audit: "Zamów Darmowy Audyt Repozytorium",
             cta_github_install: "Zainstaluj w GitHub ↗",
             cta_how_it_works: "Zobacz jak to działa",
             stat_time: "⚡ Latencja silnika: <strong>p50 / p95 (µs)</strong>",
             stat_owasp: "🛡️ Cykl Dowodu: <strong>candidate → path_confirmed → reproduced</strong>",
-            stat_byok: "🔒 Sandbox Runner: <strong>No-Egress &amp; Secret Redaction</strong>",
+            stat_sandbox: "🔒 Sandbox Runner: <strong>No-Egress &amp; Secret Redaction</strong>",
             stat_noise: "📊 Benchmark: <strong>Dev vs Holdout Split (SARIF 2.1.0)</strong>",
             demo_pr_title: "Pull Request #142: feat(auth): add JWT validator and refresh token",
             demo_gate_status: "Altanix Gate: Przeanalizowano",
@@ -375,8 +326,8 @@ fn get_content(lang: Lang) -> I18nContent {
             f3_title: "Analiza Osiągalności w AST (Reachability)",
             f3_desc: "Weryfikacja w drzewie AST czy podatny symbol lub funkcja są rzeczywiście wywoływane w diffie. Koniec z zalewaniem fałszywymi alarmami.",
             f4_tag: "WBUDOWANE",
-            f4_title: "Model BYOK (Bring Your Own Key)",
-            f4_desc: "Możliwość podpięcia własnego klucza API z gwarancją Zero Data Retention i pełną kontrolą nad polityką bezpieczeństwa danych.",
+            f4_title: "Twój Klucz, Twój Model",
+            f4_desc: "Silnik działa na Twoim kluczu Gemini albo na dowolnym endpoincie zgodnym z OpenAI (Ollama, vLLM). Żaden zewnętrzny operator nie widzi Twojego kodu.",
             f5_tag: "WBUDOWANE",
             f5_title: "AI Tester & Auto-Regression Suite",
             f5_desc: "Generowanie gotowych testów jednostkowych i regresyjnych dowodzących istnienia błędów i weryfikujących poprawki.",
@@ -435,54 +386,9 @@ fn get_content(lang: Lang) -> I18nContent {
             demo_memory_badge: "🧠 Neural Repo Memory™ + ⚡ Hot-Path Radar",
             demo_memory_cmd: "@altanix-bot learn: PacketIter używa zero-copy Cow::Borrowed<'a, [u8]>; nigdy nie proponuj Box<dyn Read>.",
             demo_memory_reply: "🚀 Zapamiętano inwariant architektoniczny dla tego repozytorium. Będzie egzekwowany we wszystkich przyszłych PR-ach.",
-            pricing_title: "Przejrzysty Cennik. Zero Ukrytych Kosztów.",
-            pricing_subtitle: "Wybierz plan dopasowany do skali Twojego projektu — od solowych twórców i projektów open source po zespoły enterprise.",
-            founding_banner_title: "Founding Customers Program — First 10 Altanix Teams",
-            founding_banner_desc: "Dołącz do pierwszych 10 zespołów: 30 dni bezpłatnego testowania, osobisty onboarding, darmowy audyt wybranego repozytorium oraz preferencyjna cena przez pierwsze 12 miesięcy.",
-            founding_apply_btn: "Zgłoś Repozytorium do Programu ↗",
-            founding_trial_btn: "14 Dni Próbnych",
-            tier1_badge: "Dla Inżynierów",
-            tier1_name: "Developer",
-            tier1_price: "$12",
-            tier1_unit: "/ miesiąc",
-            tier1_desc: "Dla pojedynczych inżynierów, twórców narzędzi i autorów projektów open source.",
-            tier1_f1: "✅ Do 3 repozytoriów (publiczne i prywatne)",
-            tier1_f2: "✅ Concurrency Radar (Tokio & Mutex over .await)",
-            tier1_f3: "✅ One-Click GitHub Suggested Changes",
-            tier1_f4: "✅ Pełny Live Vuln Intel (OSV.dev)",
-            tier1_f5: "✅ Diagramy architektury Mermaid",
-            tier1_f6: "✅ 14 dni darmowego okresu próbnego",
-            tier1_cta: "Zarejestruj (Plan Developer)",
-            tier2_badge: "NAJPOPULARNIEJSZY",
-            tier2_name: "Pro Team",
-            tier2_price: "$15",
-            tier2_unit: "/ dewelopera / mies.",
-            tier2_desc: "Dla software house'ów, zespołów produktowych i szybko rosnących startupów.",
-            tier2_f1: "✅ Wszystko z planu Developer",
-            tier2_f2: "✅ Nielimitowane repozytoria prywatne",
-            tier2_f3: "✅ Detektor blokujących migracji SQL (Migration Guard)",
-            tier2_f4: "✅ Walidacja intencji PR vs rzeczywisty kod",
-            tier2_f5: "✅ Inkrementalny sub-sekundowy Cache AST",
-            tier2_f6: "✅ AI Tester & Testy Regresyjne",
-            tier2_f7: "✅ Priorytetowa kolejka analizy",
-            tier2_cta: "Zarejestruj (14 Dni Próbnych)",
-            tier3_badge: "First 10 Teams (Beta)",
-            tier3_name: "Founding Team",
-            tier3_price: "$99",
-            tier3_unit: "/ firmę / mies.",
-            tier3_desc: "Ekskluzywny pakiet beta: 30 dni bezpłatnych testów, osobisty onboarding i audyt z twórcą Altanix.",
-            tier3_f1: "🧠 Semantyczna pamięć repozytorium w Qdrant",
-            tier3_f2: "🏛️ Architektoniczny Drift Guard (Clean Architecture)",
-            tier3_f3: "🛡️ Gwarancja Zero Data Retention & SOC2/PCI-DSS",
-            tier3_f4: "🤝 Bezpośredni kontakt z twórcą & osobisty onboarding",
-            tier3_f5: "🔒 Gwarancja stałej ceny $99 przez pierwsze 12 miesięcy",
-            tier3_cta: "Aplikuj do Founding Teams ($99)",
-            fair_use_title: "🛡️ Polityka Jednorazowego Okresu Próbnego (Fair Use Policy)",
-            fair_use_desc: "Każdy plan wymaga rejestracji konta. Bezpłatny 14-dniowy okres próbny przysługuje <strong>ściśle raz na zweryfikowany adres e-mail oraz organizację</strong>.",
-            fair_use_sub: "Nasz system automatycznie normalizuje adresy i blokuje aliasy pocztowe (+alias, kropki Gmail) oraz domeny tymczasowe, chroniąc przed ponownym pobieraniem triala co 14 dni na ten sam adres.",
             faq_title: "Najczęściej Zadawane Pytania",
             faq1_q: "Czy Altanix trenuje modele AI na moim kodzie źródłowym?",
-            faq1_a: "<strong>Absolutnie nie.</strong> W modelu komercyjnym wykorzystujemy bezpieczne API z gwarancją Zero Data Retention. Twój kod nigdy nie jest używany do douczania modeli. Dodatkowo w pakiecie Enterprise możesz użyć własnych kluczy BYOK.",
+            faq1_a: "<strong>Absolutnie nie.</strong> Altanix jest open source (MIT) i działa na kluczu modelu, który sam konfigurujesz, albo na lokalnym modelu (Ollama, vLLM). Twój kod nigdy nie jest używany do douczania modeli, a zapis danych treningowych jest domyślnie wyłączony.",
             faq2_q: "Czym Altanix różni się od Dependabota i CodeRabbita?",
             faq2_a: "Podczas gdy inne narzędzia skaczą powierzchownie po diffie lub zalewają PR setkami fałszywych alarmów o formatowaniu, <strong>Altanix zachowuje się jak altannik</strong>: weryfikuje nośność całej konstrukcji. Sprawdza w grafie AST czy podatna funkcja z lockfile jest rzeczywiście wywoływana, odrzuca nieosiągalne alarmy i generuje gotowe testy jednostkowe.",
             faq3_q: "Jak wygląda wdrożenie?",
@@ -521,24 +427,22 @@ fn get_content(lang: Lang) -> I18nContent {
             nav_features: "Features",
             nav_arch: "Architecture",
             nav_standards: "Quality Standards",
-            nav_pricing: "Pricing",
             nav_try: "Live Scanner",
             nav_audit: "Free Audit",
             nav_faq: "FAQ",
             nav_login: "Log In",
-            nav_register: "Start Free Trial",
+            nav_register: "Create Account",
             hero_pill: "BOWERBIRD PRECISION • LIVE CVE INTEL (OSV.DEV & CISA KEV)",
             hero_title_line1: "Architectural Code Review.",
             hero_title_gradient: "Zero Compromises in Your Code.",
             hero_desc: "<strong>Altanix</strong> separates a lightweight <strong>Control Plane</strong> from an isolated <strong>Ephemeral Sandboxed Runner</strong> (zero untrusted code execution in the API, blocked network egress, CPU/RAM limits, automatic secret redaction). Powered by <strong>Semantic Code Graph (Blast Radius &amp; Adapter Provenance: NativeCompilerApi / LanguageServer / TreeSitterAst)</strong>, a <strong>7-Dimensional Security Risk Model</strong>, and <strong>Architectural Contracts (observe-only / warning / enforce)</strong>. Rather than promising 'zero false positives', we measurably reduce alert fatigue on a versioned benchmark (<strong>Dev vs Holdout Split, p50/p95 latency</strong>) and distinguish hypotheses from verified lifecycle stages (<code>candidate → path_confirmed → reproduced → regression_tested</code>).",
-            cta_trial: "Start 14-Day Free Trial",
             cta_try: "Try Live PR Scanner (No Login)",
             cta_audit: "Get Free Repository Audit",
             cta_github_install: "Install on GitHub ↗",
             cta_how_it_works: "See How It Works",
             stat_time: "⚡ Engine latency: <strong>p50 / p95 (µs)</strong>",
             stat_owasp: "🛡️ Lifecycle: <strong>candidate → path_confirmed → reproduced</strong>",
-            stat_byok: "🔒 Sandbox Runner: <strong>No-Egress &amp; Secret Redaction</strong>",
+            stat_sandbox: "🔒 Sandbox Runner: <strong>No-Egress &amp; Secret Redaction</strong>",
             stat_noise: "📊 Benchmark: <strong>Dev vs Holdout Split (SARIF 2.1.0)</strong>",
             demo_pr_title: "Pull Request #142: feat(auth): add JWT validator and refresh token",
             demo_gate_status: "Altanix Gate: Analyzed",
@@ -577,8 +481,8 @@ fn get_content(lang: Lang) -> I18nContent {
             f3_title: "AST Reachability Analysis",
             f3_desc: "Tree-sitter AST validation confirming whether the vulnerable symbol is executed in your code path. Wave goodbye to alert fatigue.",
             f4_tag: "NATIVE",
-            f4_title: "BYOK (Bring Your Own Key)",
-            f4_desc: "Optionally connect your enterprise API key with guaranteed Zero Data Retention and full compliance sovereignty.",
+            f4_title: "Your Key, Your Model",
+            f4_desc: "The engine runs on your own Gemini key or on any OpenAI-compatible endpoint (Ollama, vLLM). No third-party operator ever sees your code.",
             f5_tag: "NATIVE",
             f5_title: "AI Tester & Auto-Regression Suite",
             f5_desc: "Automated generation of executable unit and regression tests reproducing flaws and verifying fixes.",
@@ -637,54 +541,9 @@ fn get_content(lang: Lang) -> I18nContent {
             demo_memory_badge: "🧠 Neural Repo Memory™ + ⚡ Hot-Path Radar",
             demo_memory_cmd: "@altanix-bot learn: PacketIter uses zero-copy Cow::Borrowed<'a, [u8]>; never suggest Box<dyn Read>.",
             demo_memory_reply: "🚀 Architectural invariant permanently saved for this repository and enforced on all future Pull Requests.",
-            pricing_title: "Transparent Pricing. Zero Hidden Fees.",
-            pricing_subtitle: "Select the tier tailored to your engineering scale — from solo developers to enterprise engineering organizations.",
-            founding_banner_title: "Founding Customers Program — First 10 Altanix Teams",
-            founding_banner_desc: "Join the first 10 engineering teams: 30 days of free testing, personal onboarding with the founder, free architecture audit, and grandfathered preferential pricing for 12 months.",
-            founding_apply_btn: "Apply Your Repository to Program ↗",
-            founding_trial_btn: "14-Day Free Trial",
-            tier1_badge: "Solo Developers",
-            tier1_name: "Developer",
-            tier1_price: "$12",
-            tier1_unit: "/ month",
-            tier1_desc: "For individual software engineers, indie hackers, and open-source creators.",
-            tier1_f1: "✅ Up to 3 repositories (public & private)",
-            tier1_f2: "✅ Concurrency Radar (Tokio & Mutex over .await)",
-            tier1_f3: "✅ One-Click GitHub Suggested Changes",
-            tier1_f4: "✅ Full Live Vuln Intel (OSV.dev)",
-            tier1_f5: "✅ Mermaid architecture diagrams",
-            tier1_f6: "✅ 14-day free trial included",
-            tier1_cta: "Choose Developer Plan",
-            tier2_badge: "MOST POPULAR",
-            tier2_name: "Pro Team",
-            tier2_price: "$15",
-            tier2_unit: "/ dev / month",
-            tier2_desc: "For software houses, product teams, and high-growth engineering startups.",
-            tier2_f1: "✅ Everything in Developer Plan",
-            tier2_f2: "✅ Unlimited private repositories",
-            tier2_f3: "✅ SQL Migration Lock Detector (Migration Guard)",
-            tier2_f4: "✅ PR Intent Alignment & Semantic Validation",
-            tier2_f5: "✅ Incremental Sub-second AST Cache",
-            tier2_f6: "✅ AI Tester & Regression suite",
-            tier2_f7: "✅ Priority audit queue",
-            tier2_cta: "Start 14-Day Free Trial",
-            tier3_badge: "First 10 Teams (Beta)",
-            tier3_name: "Founding Team",
-            tier3_price: "$99",
-            tier3_unit: "/ company / month",
-            tier3_desc: "Exclusive beta package: 30-day trial, founder onboarding, and deep repo audit.",
-            tier3_f1: "🧠 Semantic Repository Memory in Qdrant",
-            tier3_f2: "🏛️ Architectural Drift Guard (Clean Architecture)",
-            tier3_f3: "🛡️ Zero Data Retention & SOC2/GDPR compliance",
-            tier3_f4: "🤝 Direct founder onboarding & priority feedback loop",
-            tier3_f5: "🔒 Grandfathered $99/mo rate for 12 months",
-            tier3_cta: "Apply for Founding Team ($99)",
-            fair_use_title: "🛡️ Single Free Trial Policy (Fair Use)",
-            fair_use_desc: "All plans require an account. The 14-day free trial is strictly limited to <strong>one trial per verified corporate email domain and organization</strong>.",
-            fair_use_sub: "Our system automatically normalizes email addresses and blocks aliases (+alias, Gmail dots) and disposable domains, preventing trial abuse.",
             faq_title: "Frequently Asked Questions",
             faq1_q: "Does Altanix train AI models on my proprietary source code?",
-            faq1_a: "<strong>Never.</strong> In our commercial SaaS, we use enterprise-grade APIs with contractual Zero Data Retention guarantees. Your code is never retained, trained upon, or stored. Enterprise teams can also leverage their own BYOK credentials.",
+            faq1_a: "<strong>Never.</strong> Altanix is open source (MIT) and runs on the model key you configure yourself, or on a local model (Ollama, vLLM). Your code is never used to train models, and recording of training data is off by default.",
             faq2_q: "How is Altanix different from Dependabot or CodeRabbit?",
             faq2_a: "While standard tools skim diffs superficially or spam PRs with trivial linter nitpicks, <strong>Altanix operates like a master architect</strong>: it verifies structural integrity. It traces the AST graph to verify whether a vulnerable dependency is reachable, eliminates 85% of false alarms, and generates regression test cases.",
             faq3_q: "How fast is onboarding?",
@@ -723,24 +582,22 @@ fn get_content(lang: Lang) -> I18nContent {
             nav_features: "Funktionen",
             nav_arch: "Architektur",
             nav_standards: "Qualitätsstandards",
-            nav_pricing: "Preise",
             nav_try: "Live-Scanner",
             nav_audit: "Kostenloses Audit",
             nav_faq: "FAQ",
             nav_login: "Anmelden",
-            nav_register: "Kostenlos starten",
+            nav_register: "Konto erstellen",
             hero_pill: "PRÄZISION DES LAUBENVOGELS • LIVE CVE INTEL (OSV.DEV & CISA KEV)",
             hero_title_line1: "Architektonisches Code-Review.",
             hero_title_gradient: "Keine Kompromisse in Ihrem Code.",
             hero_desc: "<strong>Altanix</strong> trennt eine leichtgewichtige <strong>Control Plane</strong> von einem isolierten <strong>Ephemeral Sandboxed Runner</strong> (keine Ausführung von fremdem Code im API-Prozess, blockierter Netzwerk-Egress, CPU/RAM-Limits, Secret-Redaction). Vereint <strong>Semantic Code Graph (Blast Radius &amp; Adapter Provenance: NativeCompilerApi / LanguageServer / TreeSitterAst)</strong>, ein <strong>7-dimensionales Sicherheitsrisikomodell</strong> und <strong>Architektur-Verträge (observe-only / warning / enforce)</strong>. Statt „null Fehlalarme“ zu versprechen, reduzieren wir Rauschen messbar auf einem versionierten Benchmark (<strong>Dev vs Holdout Split, p50/p95</strong>) und trennen Hypothesen strikt von verifizierten Stufen (<code>candidate → path_confirmed → reproduced → regression_tested</code>).",
-            cta_trial: "14 Tage kostenlos testen",
             cta_try: "Live-PR-Scanner testen (ohne Login)",
             cta_audit: "Kostenloses Repository-Audit anfordern",
             cta_github_install: "In GitHub installieren ↗",
             cta_how_it_works: "Funktionsweise ansehen",
             stat_time: "⚡ Engine-Latenz: <strong>p50 / p95 (µs)</strong>",
             stat_owasp: "🛡️ Lebenszyklus: <strong>candidate → path_confirmed → reproduced</strong>",
-            stat_byok: "🔒 Sandbox Runner: <strong>No-Egress &amp; Secret Redaction</strong>",
+            stat_sandbox: "🔒 Sandbox Runner: <strong>No-Egress &amp; Secret Redaction</strong>",
             stat_noise: "📊 Benchmark: <strong>Dev vs Holdout Split (SARIF 2.1.0)</strong>",
             demo_pr_title: "Pull Request #142: feat(auth): add JWT validator and refresh token",
             demo_gate_status: "Altanix Gate: Geprüft",
@@ -779,8 +636,8 @@ fn get_content(lang: Lang) -> I18nContent {
             f3_title: "AST-Erreichbarkeitsanalyse",
             f3_desc: "Prüfung im Syntaxbaum, ob gefährdete Symbole im ausgeführten Codepfad liegen. Keine Ermüdung durch Fehlalarme.",
             f4_tag: "NATIV INTEGRIERT",
-            f4_title: "BYOK-Modell (Bring Your Own Key)",
-            f4_desc: "Verwenden Sie Ihren eigenen Unternehmensschlüssel mit garantierter Zero Data Retention und voller Datenhoheit.",
+            f4_title: "Ihr Schlüssel, Ihr Modell",
+            f4_desc: "Die Engine läuft mit Ihrem eigenen Gemini-Schlüssel oder einem beliebigen OpenAI-kompatiblen Endpunkt (Ollama, vLLM). Kein Drittanbieter sieht Ihren Code.",
             f5_tag: "NATIV INTEGRIERT",
             f5_title: "KI-Tester & Auto-Regressions-Suite",
             f5_desc: "Automatische Erstellung lauffähiger Unit- und Regressionstests, die Fehler reproduzieren und Korrekturen absichern.",
@@ -839,54 +696,9 @@ fn get_content(lang: Lang) -> I18nContent {
             demo_memory_badge: "🧠 Neural Repo Memory™ + ⚡ Hot-Path Radar",
             demo_memory_cmd: "@altanix-bot learn: PacketIter nutzt Zero-Copy Cow::Borrowed<'a, [u8]>; niemals Box<dyn Read> vorschlagen.",
             demo_memory_reply: "🚀 Architektur-Invariante dauerhaft für dieses Repository gespeichert und bei künftigen PRs aktiv.",
-            pricing_title: "Transparente Preise. Keine versteckten Kosten.",
-            pricing_subtitle: "Wählen Sie das passende Modell für Ihre Anforderungen — vom Einzelforscher bis zum Großunternehmen.",
-            founding_banner_title: "Founding Customers Program — Erste 10 Altanix Teams",
-            founding_banner_desc: "Treten Sie den ersten 10 Entwicklungsteams bei: 30 Tage kostenloser Test, persönliches Onboarding, kostenloses Repository-Audit und Vorzugspreise für 12 Monate.",
-            founding_apply_btn: "Repository für das Programm anmelden ↗",
-            founding_trial_btn: "14 Tage kostenlos testen",
-            tier1_badge: "Für Entwickler",
-            tier1_name: "Developer",
-            tier1_price: "$12",
-            tier1_unit: "/ Monat",
-            tier1_desc: "Für einzelne Softwareentwickler, Solo-Gründer und Open-Source-Maintainer.",
-            tier1_f1: "✅ Bis zu 3 Repositories (öffentlich & privat)",
-            tier1_f2: "✅ Concurrency Radar (Tokio & Mutex over .await)",
-            tier1_f3: "✅ One-Click GitHub Suggested Changes",
-            tier1_f4: "✅ Volles Live Vuln Intel (OSV.dev)",
-            tier1_f5: "✅ Mermaid-Architekturdiagramme",
-            tier1_f6: "✅ 14 Tage kostenloser Testzeitraum inklusive",
-            tier1_cta: "Developer-Plan wählen",
-            tier2_badge: "AM BELIEBTESTEN",
-            tier2_name: "Pro Team",
-            tier2_price: "$15",
-            tier2_unit: "/ Entwickler / Monat",
-            tier2_desc: "Für schnell wachsende Engineering-Teams und Scale-Ups.",
-            tier2_f1: "✅ Alles aus dem Developer-Plan",
-            tier2_f2: "✅ Unbegrenzte private Repositories",
-            tier2_f3: "✅ SQL Migration Lock Detector (Migration Guard)",
-            tier2_f4: "✅ PR Intent-Validierung & semantische Prüfung",
-            tier2_f5: "✅ Inkrementeller Sub-Sekunden AST Cache",
-            tier2_f6: "✅ KI-Tester & Regressions-Suite",
-            tier2_f7: "✅ Priorisierte Prüfwarteschlange",
-            tier2_cta: "14 Tage kostenlos testen",
-            tier3_badge: "Erste 10 Teams (Beta)",
-            tier3_name: "Founding Team",
-            tier3_price: "$99",
-            tier3_unit: "/ Firma / Monat",
-            tier3_desc: "Exklusives Beta-Paket: 30 Tage kostenloser Test, persönliches Onboarding und tiefes Audit.",
-            tier3_f1: "🧠 Semantischer Repository-Speicher in Qdrant",
-            tier3_f2: "🏛️ Architectural Drift Guard (Clean Architecture)",
-            tier3_f3: "🛡️ Zero Data Retention Garantie & SOC2/PCI-DSS",
-            tier3_f4: "🤝 Direktes Onboarding durch den Gründer",
-            tier3_f5: "🔒 Fester Preis von $99/Monat für 12 Monate garantiert",
-            tier3_cta: "Für Founding Team bewerben ($99)",
-            fair_use_title: "🛡️ Einmalige Testphasen-Richtlinie (Fair Use)",
-            fair_use_desc: "Jeder Plan erfordert eine Registrierung. Der kostenlose 14-tägige Testzeitraum gilt streng einmalig pro <strong>verifizierter Geschäfts-E-Mail und Organisation</strong>.",
-            fair_use_sub: "Unser System normalisiert E-Mail-Adressen automatisch und blockiert Aliase (+alias, Gmail-Punkte) sowie Wegwerf-E-Mails, um Missbrauch zu verhindern.",
             faq_title: "Häufig Gestellte Fragen",
             faq1_q: "Trainiert Altanix KI-Modelle auf meinem Quellcode?",
-            faq1_a: "<strong>Niemals.</strong> Im kommerziellen SaaS nutzen wir Unternehmens-APIs mit vertraglicher Zero Data Retention Garantie. Ihr Code wird weder gespeichert noch zu Trainingszwecken verwendet. Enterprise-Kunden können zudem eigene BYOK-Schlüssel einsetzen.",
+            faq1_a: "<strong>Niemals.</strong> Altanix ist Open Source (MIT) und läuft mit dem Modellschlüssel, den Sie selbst konfigurieren, oder mit einem lokalen Modell (Ollama, vLLM). Ihr Code wird nie zum Training von Modellen verwendet, und die Aufzeichnung von Trainingsdaten ist standardmäßig deaktiviert.",
             faq2_q: "Wie unterscheidet sich Altanix von Dependabot oder CodeRabbit?",
             faq2_a: "Während andere Tools Diffs oberflächlich scannen oder PRs mit Linter-Meldungen überfluten, <strong>handelt Altanix wie ein Baumeister</strong>: Es prüft die strukturelle Tragfähigkeit. Es analysiert im AST-Baum, ob eine verwundbare Abhängigkeit tatsächlich aufgerufen wird, eliminiert 85% der Fehlalarme und generiert Regressions-Testfälle.",
             faq3_q: "Wie schnell erfolgt die Einrichtung?",
@@ -1040,7 +852,6 @@ pub fn generate_landing_html(lang: Lang) -> String {
                 <a href="#features" class="hover:text-cyan-400 transition">{nav_features}</a>
                 <a href="#how-it-works" class="hover:text-cyan-400 transition">{nav_arch}</a>
                 <a href="#comparison" class="hover:text-cyan-400 transition">{nav_standards}</a>
-                <a href="#pricing" class="hover:text-cyan-400 transition">{nav_pricing}</a>
                 <a href="{try_url}" class="text-emerald-400 font-semibold hover:text-emerald-300 transition flex items-center gap-1 px-2 py-0.5 rounded bg-emerald-950/40 border border-emerald-800/60">⚡ {nav_try}</a>
                 <a href="{audit_url}" class="text-cyan-400 font-semibold hover:text-cyan-300 transition flex items-center gap-1.5 px-2 py-0.5 rounded bg-cyan-950/40 border border-cyan-800/60">🛡️ {nav_audit}</a>
                 <a href="#faq" class="hover:text-cyan-400 transition">{nav_faq}</a>
@@ -1093,9 +904,6 @@ pub fn generate_landing_html(lang: Lang) -> String {
                     <svg class="w-4 h-4 shrink-0" fill="currentColor" viewBox="0 0 24 24"><path fill-rule="evenodd" clip-rule="evenodd" d="M12 2C6.477 2 2 6.484 2 12.017c0 4.425 2.865 8.18 6.839 9.504.5.092.682-.217.682-.483 0-.237-.008-.868-.013-1.703-2.782.605-3.369-1.343-3.369-1.343-.454-1.158-1.11-1.466-1.11-1.466-.908-.62.069-.608.069-.608 1.003.07 1.53 1.032 1.53 1.032.892 1.53 2.341 1.088 2.91.832.092-.647.35-1.088.636-1.338-2.22-.253-4.555-1.113-4.555-4.951 0-1.093.39-1.988 1.029-2.688-.103-.253-.446-1.272.098-2.65 0 0 .84-.27 2.75 1.026A9.564 9.564 0 0112 6.844c.85.004 1.705.115 2.504.337 1.909-1.296 2.747-1.027 2.747-1.027.546 1.379.202 2.398.1 2.651.64.7 1.028 1.595 1.028 2.688 0 3.848-2.339 4.695-4.566 4.943.359.309.678.92.678 1.855 0 1.338-.012 2.419-.012 2.747 0 .268.18.58.688.482A10.019 10.019 0 0022 12.017C22 6.484 17.522 2 12 2z"/></svg>
                     <span>{cta_github_install}</span>
                 </a>
-                <a href="{register_url}?plan=team" class="w-full sm:w-auto px-5 py-2.5 sm:px-6 sm:py-3.5 rounded-xl border border-slate-800 hover:border-slate-600 bg-slate-900/60 font-medium text-xs sm:text-sm text-slate-300 hover:text-white transition text-center">
-                    {cta_trial}
-                </a>
             </div>
             <div class="pt-1">
                 <a href="#how-it-works" class="text-xs text-slate-500 hover:text-slate-300 font-medium inline-flex items-center gap-1 transition">
@@ -1107,7 +915,7 @@ pub fn generate_landing_html(lang: Lang) -> String {
             <div class="pt-6 sm:pt-10 flex flex-wrap items-center justify-center gap-2 sm:gap-4 text-[11px] sm:text-xs font-medium text-slate-400">
                 <span class="flex items-center gap-1.5 px-2.5 py-1 rounded-full bg-slate-900/60 border border-slate-800">{stat_time}</span>
                 <span class="flex items-center gap-1.5 px-2.5 py-1 rounded-full bg-slate-900/60 border border-slate-800">{stat_owasp}</span>
-                <span class="flex items-center gap-1.5 px-2.5 py-1 rounded-full bg-slate-900/60 border border-slate-800">{stat_byok}</span>
+                <span class="flex items-center gap-1.5 px-2.5 py-1 rounded-full bg-slate-900/60 border border-slate-800">{stat_sandbox}</span>
                 <span class="flex items-center gap-1.5 px-2.5 py-1 rounded-full bg-slate-900/60 border border-slate-800">{stat_noise}</span>
             </div>
         </div>
@@ -1535,112 +1343,6 @@ pub fn generate_landing_html(lang: Lang) -> String {
         </div>
     </section>
 
-    <!-- PRICING TIERS -->
-    <section id="pricing" class="py-10 sm:py-20 px-4 sm:px-6 max-w-7xl mx-auto">
-        <div class="text-center max-w-3xl mx-auto mb-8 sm:mb-14 space-y-2 sm:space-y-3">
-            <h2 class="text-2xl sm:text-3xl lg:text-4xl font-bold tracking-tight">{pricing_title}</h2>
-            <p class="text-slate-400 text-xs sm:text-base">{pricing_subtitle}</p>
-        </div>
-
-        <!-- FOUNDING CUSTOMERS PROGRAM BANNER -->
-        <div class="mb-8 sm:mb-12 p-5 sm:p-6 rounded-2xl bg-gradient-to-r from-cyan-950/80 via-slate-900 to-indigo-950/80 border border-cyan-500/40 text-center space-y-2.5 max-w-4xl mx-auto shadow-2xl">
-            <span class="inline-flex items-center gap-1.5 px-3 py-1 rounded-full bg-cyan-500/20 text-cyan-300 text-[11px] sm:text-xs font-bold uppercase tracking-wider">{founding_banner_title}</span>
-            <p class="text-xs sm:text-sm text-slate-300 max-w-2xl mx-auto leading-relaxed">{founding_banner_desc}</p>
-            <div class="pt-1.5 flex flex-wrap items-center justify-center gap-3">
-                <a href="{audit_url}" class="inline-flex items-center gap-2 px-5 py-2.5 rounded-lg bg-cyan-500 text-slate-950 font-bold text-xs hover:brightness-110 transition shadow-lg shadow-cyan-500/20">{founding_apply_btn}</a>
-                <a href="{register_url}?plan=team" class="inline-flex items-center gap-1.5 px-4 py-2.5 rounded-lg border border-slate-700 hover:border-slate-500 text-slate-300 text-xs font-semibold transition">{founding_trial_btn}</a>
-            </div>
-        </div>
-
-        <div class="grid md:grid-cols-3 gap-5 sm:gap-6 items-stretch">
-            <!-- TIER 1 -->
-            <div class="p-5 sm:p-7 rounded-xl sm:rounded-2xl gradient-border flex flex-col justify-between">
-                <div class="space-y-3 sm:space-y-4">
-                    <span class="text-[11px] sm:text-xs uppercase font-bold text-slate-400 tracking-wider">{tier1_badge}</span>
-                    <h3 class="text-xl sm:text-2xl font-bold text-white">{tier1_name}</h3>
-                    <div class="text-3xl sm:text-4xl font-extrabold text-white">{tier1_price} <span class="text-xs text-slate-400 font-normal">{tier1_unit}</span></div>
-                    <p class="text-xs text-slate-400">{tier1_desc}</p>
-
-                    <ul class="space-y-2 text-xs text-slate-300 pt-3 sm:pt-4 border-t border-slate-800">
-                        <li class="flex items-center gap-2">{tier1_f1}</li>
-                        <li class="flex items-center gap-2">{tier1_f2}</li>
-                        <li class="flex items-center gap-2">{tier1_f3}</li>
-                        <li class="flex items-center gap-2">{tier1_f4}</li>
-                        <li class="flex items-center gap-2">{tier1_f5}</li>
-                        <li class="flex items-center gap-2">{tier1_f6}</li>
-                    </ul>
-                </div>
-
-                <a href="{register_url}?plan=starter" class="mt-5 sm:mt-8 block text-center py-2.5 rounded-lg border border-slate-700 hover:border-slate-600 text-xs sm:text-sm font-semibold transition">
-                    {tier1_cta}
-                </a>
-            </div>
-
-            <!-- TIER 2 (RECOMMENDED) -->
-            <div class="p-5 sm:p-7 rounded-xl sm:rounded-2xl border-2 border-cyan-500 bg-slate-900/80 shadow-2xl shadow-cyan-500/10 flex flex-col justify-between relative">
-                <div class="absolute -top-3 left-1/2 -translate-x-1/2 bg-gradient-to-r from-cyan-500 to-teal-400 text-slate-950 font-bold text-[10px] sm:text-xs uppercase px-2.5 py-0.5 sm:px-3 sm:py-1 rounded-full shadow">
-                    {tier2_badge}
-                </div>
-
-                <div class="space-y-3 sm:space-y-4">
-                    <span class="text-[11px] sm:text-xs uppercase font-bold text-cyan-400 tracking-wider">Team SaaS</span>
-                    <h3 class="text-xl sm:text-2xl font-bold text-white">{tier2_name}</h3>
-                    <div class="text-3xl sm:text-4xl font-extrabold text-white">{tier2_price} <span class="text-xs text-slate-400 font-normal">{tier2_unit}</span></div>
-                    <p class="text-xs text-slate-400">{tier2_desc}</p>
-
-                    <ul class="space-y-2 text-xs text-slate-200 pt-3 sm:pt-4 border-t border-slate-800">
-                        <li class="flex items-center gap-2">{tier2_f1}</li>
-                        <li class="flex items-center gap-2">{tier2_f2}</li>
-                        <li class="flex items-center gap-2">{tier2_f3}</li>
-                        <li class="flex items-center gap-2">{tier2_f4}</li>
-                        <li class="flex items-center gap-2">{tier2_f5}</li>
-                        <li class="flex items-center gap-2">{tier2_f6}</li>
-                        <li class="flex items-center gap-2">{tier2_f7}</li>
-                    </ul>
-                </div>
-
-                <a href="{register_url}?plan=team" class="mt-5 sm:mt-8 block text-center py-2.5 sm:py-3 rounded-lg bg-gradient-to-r from-cyan-500 to-teal-400 text-slate-950 font-bold text-xs sm:text-sm hover:brightness-110 shadow-lg shadow-cyan-500/25 transition">
-                    {tier2_cta}
-                </a>
-            </div>
-
-            <!-- TIER 3 -->
-            <div class="p-5 sm:p-7 rounded-xl sm:rounded-2xl gradient-border flex flex-col justify-between">
-                <div class="space-y-3 sm:space-y-4">
-                    <span class="text-[11px] sm:text-xs uppercase font-bold text-purple-400 tracking-wider">{tier3_badge}</span>
-                    <h3 class="text-xl sm:text-2xl font-bold text-white">{tier3_name}</h3>
-                    <div class="text-3xl sm:text-4xl font-extrabold text-white">{tier3_price} <span class="text-xs text-slate-400 font-normal">{tier3_unit}</span></div>
-                    <p class="text-xs text-slate-400">{tier3_desc}</p>
-
-                    <ul class="space-y-2 text-xs text-slate-300 pt-3 sm:pt-4 border-t border-slate-800">
-                        <li class="flex items-center gap-2">{tier3_f1}</li>
-                        <li class="flex items-center gap-2">{tier3_f2}</li>
-                        <li class="flex items-center gap-2">{tier3_f3}</li>
-                        <li class="flex items-center gap-2">{tier3_f4}</li>
-                        <li class="flex items-center gap-2">{tier3_f5}</li>
-                    </ul>
-                </div>
-
-                <a href="{register_url}?plan=enterprise" class="mt-5 sm:mt-8 block text-center py-2.5 rounded-lg border border-purple-500/40 hover:border-purple-500 text-purple-300 text-xs sm:text-sm font-semibold transition">
-                    {tier3_cta}
-                </a>
-            </div>
-        </div>
-
-        <!-- FAIR USE & ANTI-ABUSE ASSURANCE -->
-        <div class="mt-8 sm:mt-12 p-4 sm:p-5 max-w-3xl mx-auto rounded-xl bg-slate-900/90 border border-slate-800 text-center text-[11px] sm:text-xs text-slate-400 space-y-1.5 sm:space-y-2 shadow-lg">
-            <div class="font-bold text-slate-200 flex items-center justify-center gap-2 text-xs sm:text-sm">
-                {fair_use_title}
-            </div>
-            <p class="leading-relaxed">
-                {fair_use_desc}
-            </p>
-            <p class="text-[10px] sm:text-[11px] text-slate-500">
-                {fair_use_sub}
-            </p>
-        </div>
-    </section>
-
     <!-- FAQ -->
     <section id="faq" class="py-10 sm:py-16 px-4 sm:px-6 max-w-4xl mx-auto border-t border-slate-900">
         <h2 class="text-2xl sm:text-3xl font-bold text-center mb-6 sm:mb-10">{faq_title}</h2>
@@ -1692,7 +1394,6 @@ pub fn generate_landing_html(lang: Lang) -> String {
         nav_features = c.nav_features,
         nav_arch = c.nav_arch,
         nav_standards = c.nav_standards,
-        nav_pricing = c.nav_pricing,
         nav_try = c.nav_try,
         nav_audit = c.nav_audit,
         nav_faq = c.nav_faq,
@@ -1703,14 +1404,13 @@ pub fn generate_landing_html(lang: Lang) -> String {
         hero_title_line1 = c.hero_title_line1,
         hero_title_gradient = c.hero_title_gradient,
         hero_desc = c.hero_desc,
-        cta_trial = c.cta_trial,
         cta_try = c.cta_try,
         cta_audit = c.cta_audit,
         cta_github_install = c.cta_github_install,
         cta_how_it_works = c.cta_how_it_works,
         stat_time = c.stat_time,
         stat_owasp = c.stat_owasp,
-        stat_byok = c.stat_byok,
+        stat_sandbox = c.stat_sandbox,
         stat_noise = c.stat_noise,
         demo_pr_title = c.demo_pr_title,
         demo_gate_status = c.demo_gate_status,
@@ -1809,51 +1509,6 @@ pub fn generate_landing_html(lang: Lang) -> String {
         demo_memory_badge = c.demo_memory_badge,
         demo_memory_cmd = c.demo_memory_cmd,
         demo_memory_reply = c.demo_memory_reply,
-        pricing_title = c.pricing_title,
-        pricing_subtitle = c.pricing_subtitle,
-        founding_banner_title = c.founding_banner_title,
-        founding_banner_desc = c.founding_banner_desc,
-        founding_apply_btn = c.founding_apply_btn,
-        founding_trial_btn = c.founding_trial_btn,
-        tier1_badge = c.tier1_badge,
-        tier1_name = c.tier1_name,
-        tier1_price = c.tier1_price,
-        tier1_unit = c.tier1_unit,
-        tier1_desc = c.tier1_desc,
-        tier1_f1 = c.tier1_f1,
-        tier1_f2 = c.tier1_f2,
-        tier1_f3 = c.tier1_f3,
-        tier1_f4 = c.tier1_f4,
-        tier1_f5 = c.tier1_f5,
-        tier1_f6 = c.tier1_f6,
-        tier1_cta = c.tier1_cta,
-        tier2_badge = c.tier2_badge,
-        tier2_name = c.tier2_name,
-        tier2_price = c.tier2_price,
-        tier2_unit = c.tier2_unit,
-        tier2_desc = c.tier2_desc,
-        tier2_f1 = c.tier2_f1,
-        tier2_f2 = c.tier2_f2,
-        tier2_f3 = c.tier2_f3,
-        tier2_f4 = c.tier2_f4,
-        tier2_f5 = c.tier2_f5,
-        tier2_f6 = c.tier2_f6,
-        tier2_f7 = c.tier2_f7,
-        tier2_cta = c.tier2_cta,
-        tier3_badge = c.tier3_badge,
-        tier3_name = c.tier3_name,
-        tier3_price = c.tier3_price,
-        tier3_unit = c.tier3_unit,
-        tier3_desc = c.tier3_desc,
-        tier3_f1 = c.tier3_f1,
-        tier3_f2 = c.tier3_f2,
-        tier3_f3 = c.tier3_f3,
-        tier3_f4 = c.tier3_f4,
-        tier3_f5 = c.tier3_f5,
-        tier3_cta = c.tier3_cta,
-        fair_use_title = c.fair_use_title,
-        fair_use_desc = c.fair_use_desc,
-        fair_use_sub = c.fair_use_sub,
         faq_title = c.faq_title,
         faq1_q = c.faq1_q,
         faq1_a = c.faq1_a,
@@ -2473,7 +2128,8 @@ mod tests {
         assert!(de_landing.contains("In GitHub installieren ↗"));
         assert!(de_landing.contains("🚀 FLEXIBLE BEREITSTELLUNG"));
         assert!(de_landing.contains("In GitHub installieren (1-Klick)"));
-        assert!(de_landing.contains("14 Tage kostenlos testen"));
+        assert!(!de_landing.contains("14 Tage kostenlos testen"));
+        assert!(!de_landing.contains("id=\"pricing\""));
         assert!(de_landing.contains("/try/de"));
         assert!(de_landing.contains("altanix mcp"));
         assert!(de_landing.contains("Slopsquatting"));
@@ -2488,7 +2144,8 @@ mod tests {
         assert!(en_landing.contains("Install on GitHub ↗"));
         assert!(en_landing.contains("🚀 FLEXIBLE DEPLOYMENT"));
         assert!(en_landing.contains("Install on GitHub (1-Click)"));
-        assert!(en_landing.contains("14-Day Free Trial"));
+        assert!(!en_landing.contains("Free Trial"));
+        assert!(!en_landing.contains("id=\"pricing\""));
         assert!(en_landing.contains("/try/en"));
         assert!(en_landing.contains("altanix mcp"));
         assert!(en_landing.contains("Slopsquatting"));

@@ -261,7 +261,8 @@ Windsurf and other MCP clients. See [docs/mcp.md](docs/mcp.md).
 
 `cargo build --release --features server` adds `altanix serve`, a GitHub App
 webhook server with a review queue, per-installation settings and a `@bot
-learn: rule` command that stores repository rules. It is not needed for the
+learn: rule` command that stores repository rules. There are no plans, trials
+or billing: the bot uses the server-wide model key. It is not needed for the
 CLI or the action. See [docs/self-hosting.md](docs/self-hosting.md).
 
 ## Pre-commit hook

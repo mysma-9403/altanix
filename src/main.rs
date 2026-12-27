@@ -631,7 +631,7 @@ enum Commands {
         #[arg(long, default_value = "15")]
         debounce_secs: u64,
 
-        /// Platform-wide Gemini key (tenants may bring their own)
+        /// Server-wide Gemini key used for every installation
         #[arg(long, env = "GEMINI_API_KEY", hide_env_values = true)]
         gemini_api_key: Option<String>,
 
@@ -1363,7 +1363,7 @@ async fn run() -> Result<ExitCode> {
                 }
             };
 
-            let tenant_store = tenant::TenantStore::new(gemini_api_key.clone());
+            let tenant_store = tenant::TenantStore::new();
             let queue_manager = queue::QueueManager::new(debounce_secs);
             let data_flywheel = Arc::new(data_flywheel::DataFlywheel::new(Some(
                 data_dir.join("flywheel"),
@@ -1386,10 +1386,6 @@ async fn run() -> Result<ExitCode> {
             let orchestrator = Arc::new(orchestrator_inner);
             let repo_cache =
                 repo_context::RepoContextCache::new(std::time::Duration::from_secs(3600));
-            let stripe_webhook_secret = std::env::var("STRIPE_WEBHOOK_SECRET")
-                .ok()
-                .filter(|s| !s.trim().is_empty());
-
             let state = server::AppState {
                 tenant_store,
                 queue_manager,
@@ -1400,7 +1396,6 @@ async fn run() -> Result<ExitCode> {
                 data_flywheel,
                 repo_memory,
                 visit_tracker,
-                stripe_webhook_secret,
             };
             let app = server::build_app(state);
             let addr: std::net::SocketAddr = format!("{host}:{port}").parse()?;

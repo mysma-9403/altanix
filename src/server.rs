@@ -6,7 +6,7 @@ use crate::landing::{
 };
 use crate::orchestrator::ReviewOrchestrator;
 use crate::queue::{PrJob, PrJobKey, QueueManager};
-use crate::tenant::{TenantConfig, TenantPlan, TenantStore};
+use crate::tenant::{TenantConfig, TenantStore};
 use axum::{
     Json, Router,
     body::Bytes,
@@ -34,7 +34,6 @@ pub struct AppState {
     pub data_flywheel: Arc<crate::data_flywheel::DataFlywheel>,
     pub repo_memory: Arc<crate::repo_memory::RepoMemoryStore>,
     pub visit_tracker: Arc<crate::visit_tracker::VisitTracker>,
-    pub stripe_webhook_secret: Option<String>,
 }
 
 #[derive(Debug, Deserialize)]
@@ -164,11 +163,8 @@ pub fn build_app(state: AppState) -> Router {
         .route("/logout", get(handle_logout))
         .route("/dashboard/:tenant_id", get(render_tenant_dashboard))
         .route("/api/webhooks/github", post(handle_github_webhook))
-        .route("/api/webhooks/stripe", post(handle_stripe_webhook))
-        .route("/api/checkout/:plan", get(handle_stripe_checkout_redirect))
         .route("/api/tenants/:tenant_id/config", post(update_tenant_config))
         .route("/api/tenants/:tenant_id/config", get(get_tenant_config))
-        .route("/api/tenants/:tenant_id/test-key", post(test_byok_key))
         .route("/api/dataset/stats", get(get_flywheel_stats))
         .route("/api/dataset/preview", get(get_flywheel_preview))
         .route("/api/dataset/export", get(export_flywheel_dataset))
@@ -526,8 +522,8 @@ async fn render_rust_walkthrough_blog(State(state): State<AppState>) -> impl Int
             <a href="/" class="font-extrabold text-white tracking-tight text-lg flex items-center gap-2">
                 <span>🪶</span> <span>Altanix Engineering Blog</span>
             </a>
-            <a href="/register?plan=starter" class="px-3.5 py-1.5 rounded-lg bg-cyan-500 hover:bg-cyan-400 text-slate-950 font-bold text-xs transition">
-                Try 14-Day Free Trial →
+            <a href="https://github.com/mysma-9403/altanix" class="px-3.5 py-1.5 rounded-lg bg-cyan-500 hover:bg-cyan-400 text-slate-950 font-bold text-xs transition">
+                Open Source on GitHub →
             </a>
         </div>
     </header>
@@ -585,9 +581,9 @@ async fn render_rust_walkthrough_blog(State(state): State<AppState>) -> impl Int
             </p>
 
             <div class="p-6 rounded-2xl bg-gradient-to-r from-cyan-950/40 to-indigo-950/40 border border-cyan-500/30 space-y-3 mt-6">
-                <h3 class="text-lg font-bold text-white">🤝 Free Sponsorships for Open-Source Projects & Early Testers</h3>
+                <h3 class="text-lg font-bold text-white">🤝 Open Source & Maintainer Feedback</h3>
                 <p class="text-xs sm:text-sm text-slate-300">
-                    We love supporting open-source maintainers. Every account at <a href="https://altanix.dev" class="text-cyan-400 font-semibold underline">altanix.dev</a> starts with a 14-day free trial, and <strong>if you share feedback or maintain an open-source repository, we will gladly sponsor an additional 3 months 100% free of charge</strong>. Reach out anytime at <a href="mailto:maciej@altanix.dev" class="text-cyan-400 font-mono underline">maciej@altanix.dev</a>!
+                    Altanix is MIT-licensed and free to run as a CLI, a GitHub Action or a self-hosted bot. <strong>If you maintain an open-source repository, your feedback shapes the heuristics directly</strong>. Reach out anytime at <a href="mailto:maciej@altanix.dev" class="text-cyan-400 font-mono underline">maciej@altanix.dev</a>!
                 </p>
             </div>
         </section>
@@ -1514,9 +1510,6 @@ async fn handle_ci_review(
                 TenantConfig {
                     tenant_id: "ci-tenant".to_string(),
                     name: "CI Runner".to_string(),
-                    plan: TenantPlan::Team,
-                    gemini_api_key: None,
-                    openai_api_key: None,
                     custom_github_token: None,
                     custom_security_rules: Vec::new(),
                     min_confidence_score: payload.min_confidence,
@@ -1524,14 +1517,11 @@ async fn handle_ci_review(
                     created_at: chrono::Utc::now(),
                     user_email: None,
                     canonical_email: None,
-                    trial_used: false,
-                    trial_granted: true,
-                    lifetime: false,
                 }
             } else {
                 return (
                     StatusCode::UNAUTHORIZED,
-                    "Błąd uwierzytelnienia: Nieprawidłowy token Altanix API (ALTANIX_API_KEY). Pobierz token ze swojego panelu na https://altanix.dev/login",
+                    "Błąd uwierzytelnienia: Nieprawidłowy token Altanix API (ALTANIX_API_KEY). Pobierz token ze swojego panelu Altanix (/login)",
                 )
                     .into_response();
             }
@@ -1550,7 +1540,6 @@ async fn handle_ci_review(
         .run_pipeline_for_pr(
             &payload.raw_diff,
             &tenant,
-            tenant.gemini_api_key.as_deref(),
             repo_ctx.as_ref(),
             pr_num,
             "CI_HEAD",
@@ -1588,242 +1577,6 @@ fn verify_signature(secret: &str, body: &[u8], signature_header: Option<&str>) -
     mac.verify_slice(&expected_sig).is_ok()
 }
 
-#[derive(Debug, Deserialize)]
-#[allow(dead_code)]
-pub struct StripeWebhookPayload {
-    pub id: Option<String>,
-    #[serde(rename = "type")]
-    pub event_type: Option<String>,
-    pub data: Option<StripeDataPayload>,
-}
-
-#[derive(Debug, Deserialize)]
-pub struct StripeDataPayload {
-    pub object: Option<serde_json::Value>,
-}
-
-#[derive(Debug, Deserialize)]
-pub struct CheckoutQuery {
-    pub tenant_id: Option<String>,
-    pub email: Option<String>,
-}
-
-/// Weryfikacja sygnatury Stripe (Stripe-Signature: t=timestamp,v1=signature)
-fn verify_stripe_signature(secret: &str, body: &[u8], signature_header: Option<&str>) -> bool {
-    let header_val = match signature_header {
-        Some(v) => v,
-        None => return false,
-    };
-
-    let mut timestamp: Option<&str> = None;
-    let mut signatures: Vec<&str> = Vec::new();
-
-    for part in header_val.split(',') {
-        let mut kv = part.splitn(2, '=');
-        let k = kv.next().map(|s| s.trim()).unwrap_or("");
-        let v = kv.next().map(|s| s.trim()).unwrap_or("");
-        if k == "t" {
-            timestamp = Some(v);
-        } else if k == "v1" {
-            signatures.push(v);
-        }
-    }
-
-    let timestamp = match timestamp {
-        Some(t) => t,
-        None => return false,
-    };
-
-    if signatures.is_empty() {
-        return false;
-    }
-
-    let mut payload = Vec::with_capacity(timestamp.len() + 1 + body.len());
-    payload.extend_from_slice(timestamp.as_bytes());
-    payload.push(b'.');
-    payload.extend_from_slice(body);
-
-    for sec in secret.split(',') {
-        let sec = sec.trim();
-        if sec.is_empty() {
-            continue;
-        }
-        for sig_hex in &signatures {
-            if let Ok(expected_sig) = hex::decode(sig_hex)
-                && let Ok(mut mac) = HmacSha256::new_from_slice(sec.as_bytes())
-            {
-                mac.update(&payload);
-                if mac.verify_slice(&expected_sig).is_ok() {
-                    return true;
-                }
-            }
-        }
-    }
-
-    false
-}
-
-/// Handles Stripe Billing webhooks (e.g. checkout.session.completed, invoice.payment_succeeded)
-async fn handle_stripe_webhook(
-    State(state): State<AppState>,
-    headers: HeaderMap,
-    body: Bytes,
-) -> Response {
-    let signature_header = headers
-        .get("stripe-signature")
-        .and_then(|h| h.to_str().ok());
-
-    if let Some(ref secret) = state.stripe_webhook_secret
-        && !verify_stripe_signature(secret, &body, signature_header)
-    {
-        warn!("❌ Stripe Webhook: Błędna lub brakująca sygnatura Stripe-Signature");
-        return (StatusCode::BAD_REQUEST, "Invalid signature").into_response();
-    }
-
-    let event: StripeWebhookPayload = match serde_json::from_slice(&body) {
-        Ok(ev) => ev,
-        Err(e) => {
-            warn!("❌ Stripe Webhook: Niepoprawny format JSON: {}", e);
-            return (StatusCode::BAD_REQUEST, "Invalid JSON").into_response();
-        }
-    };
-
-    let event_type = event.event_type.as_deref().unwrap_or("");
-    info!("📥 [STRIPE WEBHOOK] Odebrano zdarzenie: {}", event_type);
-
-    if event_type == "checkout.session.completed" {
-        if let Some(obj) = event.data.and_then(|d| d.object) {
-            let client_ref = obj
-                .get("client_reference_id")
-                .and_then(|v| v.as_str())
-                .unwrap_or("")
-                .trim();
-
-            let email_from_details = obj
-                .get("customer_details")
-                .and_then(|cd| cd.get("email"))
-                .and_then(|v| v.as_str());
-            let customer_email = obj
-                .get("customer_email")
-                .and_then(|v| v.as_str())
-                .or(email_from_details)
-                .unwrap_or("")
-                .trim();
-
-            let amount_total = obj
-                .get("amount_total")
-                .and_then(|v| v.as_u64())
-                .unwrap_or(0);
-
-            // Dobierz plan na podstawie kwoty:
-            // $50 = 5000 cents -> Enterprise
-            // $20 = 2000 cents -> Team
-            // $10 = 1000 cents -> Starter
-            let plan = if amount_total >= 4000 {
-                TenantPlan::Enterprise
-            } else if amount_total >= 1500 {
-                TenantPlan::Team
-            } else {
-                TenantPlan::Starter
-            };
-
-            let identifier = if !client_ref.is_empty() {
-                client_ref
-            } else if !customer_email.is_empty() {
-                customer_email
-            } else {
-                ""
-            };
-
-            if !identifier.is_empty() {
-                let success = state
-                    .tenant_store
-                    .upgrade_tenant_subscription(identifier, plan)
-                    .await;
-                if success {
-                    info!(
-                        "🎉 [STRIPE] Aktywowano subskrypcję planu {:?} dla klienta: {}",
-                        plan, identifier
-                    );
-                } else {
-                    warn!(
-                        "⚠️ [STRIPE] Nie odnaleziono konta najemcy dla identyfikatora: {}",
-                        identifier
-                    );
-                }
-            } else {
-                warn!(
-                    "⚠️ [STRIPE] checkout.session.completed bez client_reference_id ani e-maila klienta"
-                );
-            }
-        }
-    } else if event_type == "invoice.payment_succeeded" {
-        if let Some(obj) = event.data.and_then(|d| d.object) {
-            let email = obj
-                .get("customer_email")
-                .and_then(|v| v.as_str())
-                .unwrap_or("")
-                .trim();
-            let amount = obj.get("amount_paid").and_then(|v| v.as_u64()).unwrap_or(0);
-            if !email.is_empty() && amount > 0 {
-                let plan = if amount >= 4000 {
-                    TenantPlan::Enterprise
-                } else if amount >= 1500 {
-                    TenantPlan::Team
-                } else {
-                    TenantPlan::Starter
-                };
-                let _ = state
-                    .tenant_store
-                    .upgrade_tenant_subscription(email, plan)
-                    .await;
-                info!(
-                    "🎉 [STRIPE] Pomyślne odnowienie subskrypcji {:?} dla {}",
-                    plan, email
-                );
-            }
-        }
-    } else if event_type == "customer.subscription.deleted" {
-        info!("ℹ️ [STRIPE] Subskrypcja została anulowana przez klienta w portalu Stripe.");
-    }
-
-    (
-        StatusCode::OK,
-        Json(serde_json::json!({ "received": true })),
-    )
-        .into_response()
-}
-
-/// Przekierowanie do oficjalnych Payment Links Stripe z zachowaniem tenant_id i emaila klienta
-async fn handle_stripe_checkout_redirect(
-    Path(plan): Path<String>,
-    Query(query): Query<CheckoutQuery>,
-) -> Response {
-    let base_link = match plan.to_lowercase().as_str() {
-        "starter" => "https://buy.stripe.com/5kQfZi2uL29x7RYbf9gYU00",
-        "enterprise" => "https://buy.stripe.com/6oU8wQ2uL9BZ3BI3MHgYU02",
-        _ => "https://buy.stripe.com/4gMaEY8T95lJb4a2IDgYU01",
-    };
-
-    if let Ok(mut url) = reqwest::Url::parse(base_link) {
-        if let Some(ref tid) = query.tenant_id
-            && !tid.trim().is_empty()
-        {
-            url.query_pairs_mut()
-                .append_pair("client_reference_id", tid.trim());
-        }
-        if let Some(ref email) = query.email
-            && !email.trim().is_empty()
-        {
-            url.query_pairs_mut()
-                .append_pair("prefilled_email", email.trim());
-        }
-        return Redirect::to(url.as_str()).into_response();
-    }
-
-    Redirect::to(base_link).into_response()
-}
-
 /// Queues a pull request analysis job with debouncing and preemption
 async fn enqueue_pr_review_job(state: &AppState, job: PrJob) -> Result<(), &'static str> {
     let orchestrator = state.orchestrator.clone();
@@ -1859,9 +1612,8 @@ async fn enqueue_pr_review_job(state: &AppState, job: PrJob) -> Result<(), &'sta
             None
         };
 
-        // 2. Resolve the configuration and API key for this customer (BYOK)
+        // 2. Resolve the per-installation configuration (language, confidence threshold, custom rules)
         let tenant = tenant_store.get_tenant(job_info.installation_id).await;
-        let gemini_key = tenant_store.resolve_gemini_key(job_info.installation_id).await;
 
         let gh_client = GitHubClient::new(gh_token);
 
@@ -1874,39 +1626,7 @@ async fn enqueue_pr_review_job(state: &AppState, job: PrJob) -> Result<(), &'sta
             }
         };
 
-        // 4. Check the subscription and trial entitlements (Paywall & Anti-Free-Ride Guard)
-        let has_active_trial = tenant.is_trial_active();
-        let has_byok = tenant.gemini_api_key.is_some() || tenant.openai_api_key.is_some();
-        let is_paid_plan = tenant.lifetime || matches!(tenant.plan, TenantPlan::Team | TenantPlan::Enterprise);
-
-        if !has_active_trial && !has_byok && !is_paid_plan {
-            warn!(
-                "⛔ Wstrzymano analizę PR #{}: okres próbny dla organizacji '{}' wygasł i brak opłaconego planu!", 
-                job_info.key.pull_number, tenant.name
-            );
-
-            if let Some(c_id) = check_run_id {
-                let _ = gh_client.complete_check_run(
-                    &job_info.key.owner,
-                    &job_info.key.repo,
-                    c_id,
-                    false,
-                    "Altanix: Wymagana aktywna subskrypcja (Trial wygasł)",
-                    &format!(
-                        "### ⚠️ 14-Dniowy Darmowy Okres Próbny Wygasł\n\n\
-                        Darmowy okres próbny dla tej organizacji dobiegł końca.\n\
-                        Aby utrzymać automatyczny architektoniczny Code Review, wykrywanie podatności CVE na żywo oraz analizę osiągalności w AST, aktywuj subskrypcję:\n\n\
-                        👉 **[Odnów subskrypcję w Konsoli Altanix](https://altanix.dev/dashboard/{})**\n\n\
-                        *(W planie Enterprise dostępny jest także model BYOK)*",
-                        tenant.tenant_id
-                    ),
-                ).await;
-            }
-
-            return;
-        }
-
-        // 5. Pobierz diff PR
+        // 4. Pobierz diff PR
         let pr_diff = match gh_client.fetch_pr_diff(&job_info.key.owner, &job_info.key.repo, job_info.key.pull_number).await {
             Ok(d) => d,
             Err(e) => {
@@ -1934,11 +1654,10 @@ async fn enqueue_pr_review_job(state: &AppState, job: PrJob) -> Result<(), &'sta
         repo_ctx.pr_title = job_info.pr_title.clone();
         repo_ctx.pr_description = job_info.pr_description.clone();
 
-        // 6. Run the five-stage Altanix analysis (Gemini Pro selected dynamically for Enterprise, recorded in the Data Flywheel)
+        // 6. Run the five-stage Altanix analysis with the server-wide model (recorded in the Data Flywheel)
         let review_res = orchestrator.run_pipeline_for_pr(
             &pr_diff,
             &tenant,
-            gemini_key.as_deref(),
             Some(&repo_ctx),
             job_info.key.pull_number,
             &job_info.head_sha,
@@ -1951,7 +1670,7 @@ async fn enqueue_pr_review_job(state: &AppState, job: PrJob) -> Result<(), &'sta
             }
         };
 
-        // 6. Publish the review atomically (one HTTP request)
+        // 7. Publish the review atomically (one HTTP request)
         let _ = gh_client.submit_batch_review(
             &job_info.key.owner,
             &job_info.key.repo,
@@ -1961,7 +1680,7 @@ async fn enqueue_pr_review_job(state: &AppState, job: PrJob) -> Result<(), &'sta
             &tenant.language,
         ).await;
 
-        // 7. Complete the Check Run
+        // 8. Complete the Check Run
         if let Some(c_id) = check_run_id {
             let title = if review_output.security_audit_passed {
                 "Audit Passed - Code Approved"
@@ -2035,7 +1754,7 @@ async fn handle_github_webhook(
 
     let action = payload.action.as_deref().unwrap_or("");
 
-    // 2. GitHub App installation events (auto-registration and a 14-day trial)
+    // 2. GitHub App installation events (auto-registration of the installation as a tenant)
     if event_type == "installation" || event_type == "installation_repositories" {
         if let Some(inst) = payload.installation {
             let tenant = state.tenant_store.get_or_create_tenant(inst.id).await;
@@ -2248,14 +1967,14 @@ async fn handle_github_webhook(
     }
 }
 
-/// Updates a customer's configuration (BYOK) with strict UUID validation (IDOR protection)
+/// Updates an installation's configuration with strict UUID validation (IDOR protection)
 async fn update_tenant_config(
     State(state): State<AppState>,
     Path(tenant_param): Path<String>,
     Json(config): Json<TenantConfig>,
 ) -> impl IntoResponse {
     if let Ok(uuid) = uuid::Uuid::parse_str(&tenant_param) {
-        info!("Aktualizacja konfiguracji BYOK dla tenant UUID: {}", uuid);
+        info!("Aktualizacja konfiguracji dla tenant UUID: {}", uuid);
         match state
             .tenant_store
             .update_tenant_by_uuid(&uuid.to_string(), config)
@@ -2273,7 +1992,7 @@ async fn update_tenant_config(
     }
 }
 
-/// Fetches a customer's configuration (by valid UUID only, with the API key masked)
+/// Fetches an installation's configuration (by valid UUID only)
 async fn get_tenant_config(
     State(state): State<AppState>,
     Path(tenant_param): Path<String>,
@@ -2288,15 +2007,7 @@ async fn get_tenant_config(
     };
 
     match config_opt {
-        Some(mut config) => {
-            if config.gemini_api_key.is_some() {
-                config.gemini_api_key = Some("********MASKED********".to_string());
-            }
-            if config.openai_api_key.is_some() {
-                config.openai_api_key = Some("********MASKED********".to_string());
-            }
-            (StatusCode::OK, Json(config)).into_response()
-        }
+        Some(config) => (StatusCode::OK, Json(config)).into_response(),
         None => (
             StatusCode::NOT_FOUND,
             Json(serde_json::json!({ "error": "Tenant not found or invalid UUID" })),
@@ -2337,8 +2048,6 @@ async fn handle_github_setup_redirect(
         if let Some(inst_id) = query.installation_id {
             existing_tenant.user_email = Some(user.email.clone());
             existing_tenant.canonical_email = Some(user.canonical_email.clone());
-            existing_tenant.plan = user.plan;
-            existing_tenant.lifetime = existing_tenant.lifetime || user.lifetime;
             state
                 .tenant_store
                 .register_tenant(inst_id, existing_tenant)
@@ -2361,7 +2070,6 @@ async fn handle_github_setup_redirect(
 
 #[derive(Debug, Deserialize)]
 pub struct RegisterQuery {
-    pub plan: Option<String>,
     pub error: Option<String>,
     pub lang: Option<String>,
 }
@@ -2371,7 +2079,6 @@ pub struct RegisterPayload {
     pub email: String,
     pub password: String,
     pub organization_name: Option<String>,
-    pub plan: Option<String>,
     pub lang: Option<String>,
     #[serde(default)]
     pub website: Option<String>,
@@ -2395,8 +2102,6 @@ struct RegisterI18nContent {
     page_title: &'static str,
     heading: &'static str,
     subheading: &'static str,
-    fair_use_title: &'static str,
-    fair_use_desc: &'static str,
     email_label: &'static str,
     email_placeholder: &'static str,
     email_hint: &'static str,
@@ -2404,17 +2109,6 @@ struct RegisterI18nContent {
     password_placeholder: &'static str,
     org_label: &'static str,
     org_placeholder: &'static str,
-    plan_title: &'static str,
-    starter_name: &'static str,
-    starter_desc: &'static str,
-    starter_price_suffix: &'static str,
-    team_name: &'static str,
-    team_badge: &'static str,
-    team_desc: &'static str,
-    team_price_suffix: &'static str,
-    enterprise_name: &'static str,
-    enterprise_desc: &'static str,
-    enterprise_price_suffix: &'static str,
     submit_btn: &'static str,
     already_account: &'static str,
     login_link_text: &'static str,
@@ -2428,8 +2122,6 @@ fn get_register_content(lang: crate::landing::Lang) -> RegisterI18nContent {
             page_title: "Account Registration — Altanix Code Review",
             heading: "Organization Registration",
             subheading: "Create your account and activate the automated Code Review gateway for GitHub",
-            fair_use_title: "One-time 14-Day Free Trial (Fair Use Policy)",
-            fair_use_desc: "Each verified email address receives exactly <strong>one</strong> 14-day free trial (including the Starter OSS plan). Our system automatically detects domain aliases (<code class=\"bg-slate-800 px-1 py-0.5 rounded text-cyan-300\">+alias</code>, Gmail dots) and blocks disposable emails, preventing repeated trial resets for the same user.",
             email_label: "Work or personal email address *",
             email_placeholder: "your.email@company.com",
             email_hint: "Disposable email domains (e.g. 10minutemail, tempmail) are blocked.",
@@ -2437,18 +2129,7 @@ fn get_register_content(lang: crate::landing::Lang) -> RegisterI18nContent {
             password_placeholder: "Minimum 8 characters",
             org_label: "Organization or team name",
             org_placeholder: "e.g. Acme Engineering / MyRepo",
-            plan_title: "Select subscription plan *",
-            starter_name: "Starter OSS",
-            starter_desc: "Up to 3 repositories, Living Docs, 14-day trial",
-            starter_price_suffix: "/mo",
-            team_name: "Pro Team",
-            team_badge: "POPULAR",
-            team_desc: "Unlimited repos, CVE KEV, AST reachability",
-            team_price_suffix: "/dev/mo",
-            enterprise_name: "Enterprise Deep AI",
-            enterprise_desc: "Altanix Deep Reasoning Engine, dedicated model, 99.9% SLA",
-            enterprise_price_suffix: "/dev/mo",
-            submit_btn: "Create account & start 14-day trial",
+            submit_btn: "Create account",
             already_account: "Already registered?",
             login_link_text: "Sign in",
             copyright: "&copy; 2026 Altanix Platform. All rights reserved.",
@@ -2458,8 +2139,6 @@ fn get_register_content(lang: crate::landing::Lang) -> RegisterI18nContent {
             page_title: "Rejestracja Konta — Altanix Code Review",
             heading: "Rejestracja Organizacji",
             subheading: "Załóż konto i uruchom automatyczną bramkę Code Review dla GitHuba",
-            fair_use_title: "Jednorazowy okres próbny (Polityka Fair Use)",
-            fair_use_desc: "Każdy zweryfikowany adres e-mail otrzymuje dokładnie <strong>jeden</strong> 14-dniowy bezpłatny okres próbny (w tym na plan Starter OSS). System automatycznie wykrywa aliasy domenowe (<code class=\"bg-slate-800 px-1 py-0.5 rounded text-cyan-300\">+alias</code>, kropki Gmail) oraz blokuje domeny jednorazowe, uniemożliwiając resetowanie subskrypcji co 14 dni na ten sam adres.",
             email_label: "Służbowy lub prywatny adres e-mail *",
             email_placeholder: "twoj.email@firma.pl",
             email_hint: "Domeny tymczasowe (np. 10minutemail, tempmail) są blokowane.",
@@ -2467,18 +2146,7 @@ fn get_register_content(lang: crate::landing::Lang) -> RegisterI18nContent {
             password_placeholder: "Minimum 8 znaków",
             org_label: "Nazwa organizacji lub zespołu",
             org_placeholder: "np. Acme Engineering / MojeRepo",
-            plan_title: "Wybierz plan subskrypcji *",
-            starter_name: "Starter OSS",
-            starter_desc: "Do 3 repozytoriów, Living Docs, 14 dni triala",
-            starter_price_suffix: "/mc",
-            team_name: "Pro Team",
-            team_badge: "HIT",
-            team_desc: "Nielimitowane repo, CVE KEV, AST reachability",
-            team_price_suffix: "/dev/mc",
-            enterprise_name: "Enterprise Deep AI",
-            enterprise_desc: "Altanix Deep Reasoning Engine, dedykowany model, SLA 99.9%",
-            enterprise_price_suffix: "/dev/mc",
-            submit_btn: "Utwórz konto i odbierz 14 dni dostępu",
+            submit_btn: "Utwórz konto",
             already_account: "Masz już zarejestrowane konto?",
             login_link_text: "Zaloguj się",
             copyright: "&copy; 2026 Altanix Platform. Wszelkie prawa zastrzeżone.",
@@ -2488,8 +2156,6 @@ fn get_register_content(lang: crate::landing::Lang) -> RegisterI18nContent {
             page_title: "Konto-Registrierung — Altanix Code Review",
             heading: "Unternehmensregistrierung",
             subheading: "Erstellen Sie Ihr Konto und aktivieren Sie das automatisierte Code-Review-Gateway für GitHub",
-            fair_use_title: "Einmalige 14-tägige Testphase (Fair-Use-Richtlinie)",
-            fair_use_desc: "Jede verifizierte E-Mail-Adresse erhält genau <strong>eine</strong> 14-tägige kostenlose Testversion (einschließlich Starter OSS). Unser System erkennt Domain-Aliase (<code class=\"bg-slate-800 px-1 py-0.5 rounded text-cyan-300\">+alias</code>, Gmail-Punkte) und blockiert Wegwerf-E-Mails, um ein Zurücksetzen des Testzeitraums zu verhindern.",
             email_label: "Geschäftliche oder private E-Mail-Adresse *",
             email_placeholder: "ihre.email@unternehmen.de",
             email_hint: "Wegwerf-E-Mail-Domains (z. B. 10minutemail, tempmail) sind blockiert.",
@@ -2497,18 +2163,7 @@ fn get_register_content(lang: crate::landing::Lang) -> RegisterI18nContent {
             password_placeholder: "Mindestens 8 Zeichen",
             org_label: "Name der Organisation oder des Teams",
             org_placeholder: "z. B. Acme Engineering / MeinRepo",
-            plan_title: "Abonnementplan auswählen *",
-            starter_name: "Starter OSS",
-            starter_desc: "Bis zu 3 Repositories, Living Docs, 14 Tage Testphase",
-            starter_price_suffix: "/Monat",
-            team_name: "Pro Team",
-            team_badge: "BELIEBT",
-            team_desc: "Unbegrenzte Repos, CVE KEV, AST-Erreichbarkeit",
-            team_price_suffix: "/Entw./Monat",
-            enterprise_name: "Enterprise Deep AI",
-            enterprise_desc: "Altanix Deep Reasoning Engine, dediziertes Modell, 99,9% SLA",
-            enterprise_price_suffix: "/Entw./Monat",
-            submit_btn: "Konto erstellen & 14 Tage testen",
+            submit_btn: "Konto erstellen",
             already_account: "Bereits registriert?",
             login_link_text: "Hier anmelden",
             copyright: "&copy; 2026 Altanix Platform. Alle Rechte vorbehalten.",
@@ -2602,8 +2257,6 @@ fn localize_auth_error(err: &str, lang: crate::landing::Lang) -> String {
             } else if err.contains("już istnieje") {
                 "An account with this email address (or alias) already exists. Please sign in."
                     .to_string()
-            } else if err.contains("wykorzystał już 14-dniowy bezpłatny okres próbny") {
-                "This email address (or alias) has already used the 14-day free trial. Please choose a paid plan.".to_string()
             } else if err.contains("Nie odnaleziono konfiguracji organizacji") {
                 "Organization configuration not found for this account".to_string()
             } else {
@@ -2629,8 +2282,6 @@ fn localize_auth_error(err: &str, lang: crate::landing::Lang) -> String {
                 "Automatisierte Spam-Registrierung erkannt und blockiert.".to_string()
             } else if err.contains("już istnieje") {
                 "Ein Konto mit dieser E-Mail-Adresse (oder entsprechendem Alias) existiert bereits. Bitte melden Sie sich an.".to_string()
-            } else if err.contains("wykorzystał już 14-dniowy bezpłatny okres próbny") {
-                "Diese E-Mail-Adresse (oder dieser Alias) hat die 14-tägige Testversion bereits genutzt. Bitte wählen Sie einen kostenpflichtigen Plan.".to_string()
             } else if err.contains("Nie odnaleziono konfiguracji organizacji") {
                 "Keine Organisationskonfiguration für dieses Konto gefunden".to_string()
             } else {
@@ -2679,16 +2330,8 @@ fn render_auth_lang_switcher(
     )
 }
 
-pub fn build_register_html(
-    selected_plan: Option<&str>,
-    error: Option<&str>,
-    lang: crate::landing::Lang,
-) -> String {
+pub fn build_register_html(error: Option<&str>, lang: crate::landing::Lang) -> String {
     let c = get_register_content(lang);
-    let plan_val = selected_plan.unwrap_or("starter").to_lowercase();
-    let is_starter = plan_val == "starter" || plan_val == "oss";
-    let is_team = plan_val == "team" || plan_val == "pro";
-    let is_enterprise = plan_val == "enterprise";
 
     let error_html = if let Some(err) = error {
         let localized_err = localize_auth_error(err, lang);
@@ -2703,17 +2346,7 @@ pub fn build_register_html(
         String::new()
     };
 
-    let plan_param = if is_team {
-        Some("plan=team")
-    } else if is_enterprise {
-        Some("plan=enterprise")
-    } else if selected_plan.is_some() {
-        Some("plan=starter")
-    } else {
-        None
-    };
-
-    let lang_switcher = render_auth_lang_switcher("/register", lang, plan_param);
+    let lang_switcher = render_auth_lang_switcher("/register", lang, None);
 
     let (home_url, login_url) = match lang {
         crate::landing::Lang::En => ("/en", "/login/en"),
@@ -2771,17 +2404,6 @@ pub fn build_register_html(
 
         {error_html}
 
-        <!-- FAIR USE & ANTI-ABUSE BANNER -->
-        <div class="p-4 bg-gradient-to-r from-cyan-950/60 to-slate-900 border border-cyan-800/40 rounded-xl space-y-2 text-xs">
-            <div class="flex items-center gap-2 font-bold text-cyan-400">
-                <span>🛡️</span>
-                <span>{fair_use_title}</span>
-            </div>
-            <p class="text-slate-300 leading-relaxed text-[11px]">
-                {fair_use_desc}
-            </p>
-        </div>
-
         <!-- FORM -->
         <div class="p-6 sm:p-8 bg-slate-900/90 border border-slate-800 rounded-2xl shadow-2xl space-y-5">
             <form action="/register" method="POST" class="space-y-4">
@@ -2809,50 +2431,6 @@ pub fn build_register_html(
                            class="w-full px-3.5 py-2.5 bg-slate-950 border border-slate-700 rounded-lg text-sm text-slate-100 placeholder-slate-500 focus:outline-none focus:border-cyan-500 focus:ring-1 focus:ring-cyan-500 transition">
                 </div>
 
-                <!-- PLAN SELECTION -->
-                <div>
-                    <label class="block text-xs font-semibold text-slate-300 mb-2">{plan_title}</label>
-                    <div class="grid grid-cols-1 gap-2.5">
-                        <!-- Starter OSS -->
-                        <label class="flex items-center justify-between p-3 rounded-lg border border-slate-700 hover:border-slate-600 bg-slate-950/60 cursor-pointer transition">
-                            <div class="flex items-center gap-2.5">
-                                <input type="radio" name="plan" value="starter" {starter_checked} class="text-cyan-500 focus:ring-cyan-500">
-                                <div>
-                                    <div class="text-xs font-bold text-slate-200">{starter_name}</div>
-                                    <div class="text-[10px] text-slate-400">{starter_desc}</div>
-                                </div>
-                            </div>
-                            <span class="text-xs font-bold text-cyan-400">$10 <span class="text-[10px] text-slate-500 font-normal">{starter_price_suffix}</span></span>
-                        </label>
-
-                        <!-- Pro Team -->
-                        <label class="flex items-center justify-between p-3 rounded-lg border-2 border-cyan-500/80 bg-cyan-950/20 cursor-pointer transition">
-                            <div class="flex items-center gap-2.5">
-                                <input type="radio" name="plan" value="team" {team_checked} class="text-cyan-500 focus:ring-cyan-500">
-                                <div>
-                                    <div class="text-xs font-bold text-white flex items-center gap-1.5">
-                                        {team_name} <span class="text-[9px] bg-cyan-500 text-slate-950 font-extrabold px-1.5 py-0.2 rounded">{team_badge}</span>
-                                    </div>
-                                    <div class="text-[10px] text-slate-300">{team_desc}</div>
-                                </div>
-                            </div>
-                            <span class="text-xs font-bold text-cyan-400">$20 <span class="text-[10px] text-slate-500 font-normal">{team_price_suffix}</span></span>
-                        </label>
-
-                        <!-- Enterprise -->
-                        <label class="flex items-center justify-between p-3 rounded-lg border border-slate-700 hover:border-slate-600 bg-slate-950/60 cursor-pointer transition">
-                            <div class="flex items-center gap-2.5">
-                                <input type="radio" name="plan" value="enterprise" {enterprise_checked} class="text-purple-500 focus:ring-purple-500">
-                                <div>
-                                    <div class="text-xs font-bold text-slate-200">{enterprise_name}</div>
-                                    <div class="text-[10px] text-slate-400">{enterprise_desc}</div>
-                                </div>
-                            </div>
-                            <span class="text-xs font-bold text-purple-400">$50 <span class="text-[10px] text-slate-500 font-normal">{enterprise_price_suffix}</span></span>
-                        </label>
-                    </div>
-                </div>
-
                 <button type="submit"
                         class="w-full py-3 rounded-lg bg-gradient-to-r from-cyan-500 to-teal-400 text-slate-950 font-bold text-sm hover:brightness-110 shadow-lg shadow-cyan-500/25 transition mt-2">
                     {submit_btn}
@@ -2877,8 +2455,6 @@ pub fn build_register_html(
         home_url = home_url,
         lang_switcher = lang_switcher,
         error_html = error_html,
-        fair_use_title = c.fair_use_title,
-        fair_use_desc = c.fair_use_desc,
         email_label = c.email_label,
         email_placeholder = c.email_placeholder,
         email_hint = c.email_hint,
@@ -2886,20 +2462,6 @@ pub fn build_register_html(
         password_placeholder = c.password_placeholder,
         org_label = c.org_label,
         org_placeholder = c.org_placeholder,
-        plan_title = c.plan_title,
-        starter_checked = if is_starter { "checked" } else { "" },
-        starter_name = c.starter_name,
-        starter_desc = c.starter_desc,
-        starter_price_suffix = c.starter_price_suffix,
-        team_checked = if is_team { "checked" } else { "" },
-        team_name = c.team_name,
-        team_badge = c.team_badge,
-        team_desc = c.team_desc,
-        team_price_suffix = c.team_price_suffix,
-        enterprise_checked = if is_enterprise { "checked" } else { "" },
-        enterprise_name = c.enterprise_name,
-        enterprise_desc = c.enterprise_desc,
-        enterprise_price_suffix = c.enterprise_price_suffix,
         submit_btn = c.submit_btn,
         already_account = c.already_account,
         login_url = login_url,
@@ -3038,16 +2600,11 @@ async fn render_register_page(
         .get(header::ACCEPT_LANGUAGE)
         .and_then(|h| h.to_str().ok());
     let lang = crate::landing::Lang::detect(query.lang.as_deref(), accept_lang);
-    Html(build_register_html(
-        query.plan.as_deref(),
-        query.error.as_deref(),
-        lang,
-    ))
+    Html(build_register_html(query.error.as_deref(), lang))
 }
 
 async fn render_register_page_en(Query(query): Query<RegisterQuery>) -> Html<String> {
     Html(build_register_html(
-        query.plan.as_deref(),
         query.error.as_deref(),
         crate::landing::Lang::En,
     ))
@@ -3055,7 +2612,6 @@ async fn render_register_page_en(Query(query): Query<RegisterQuery>) -> Html<Str
 
 async fn render_register_page_pl(Query(query): Query<RegisterQuery>) -> Html<String> {
     Html(build_register_html(
-        query.plan.as_deref(),
         query.error.as_deref(),
         crate::landing::Lang::Pl,
     ))
@@ -3063,7 +2619,6 @@ async fn render_register_page_pl(Query(query): Query<RegisterQuery>) -> Html<Str
 
 async fn render_register_page_de(Query(query): Query<RegisterQuery>) -> Html<String> {
     Html(build_register_html(
-        query.plan.as_deref(),
         query.error.as_deref(),
         crate::landing::Lang::De,
     ))
@@ -3073,7 +2628,6 @@ async fn handle_register(
     State(state): State<AppState>,
     Form(payload): Form<RegisterPayload>,
 ) -> Response {
-    let plan = TenantPlan::from_str_lenient(payload.plan.as_deref().unwrap_or("starter"));
     let org_name = payload.organization_name.unwrap_or_default();
     let lang = crate::landing::Lang::detect(payload.lang.as_deref(), None);
 
@@ -3088,20 +2642,15 @@ async fn handle_register(
             payload.email
         );
         let localized = localize_auth_error("Wykryto automatyczne zgłoszenie (anti-spam).", lang);
-        return Html(build_register_html(
-            payload.plan.as_deref(),
-            Some(&localized),
-            lang,
-        ))
-        .into_response();
+        return Html(build_register_html(Some(&localized), lang)).into_response();
     }
 
     match state
         .tenant_store
-        .register_user(&payload.email, &payload.password, &org_name, plan)
+        .register_user(&payload.email, &payload.password, &org_name)
         .await
     {
-        Ok((user, tenant, _trial_granted, _msg)) => {
+        Ok((user, tenant)) => {
             let session_token = state.tenant_store.create_session(&user.id).await;
             let mut headers = HeaderMap::new();
             let cookie = format!(
@@ -3119,12 +2668,7 @@ async fn handle_register(
         }
         Err(err_msg) => {
             let localized = localize_auth_error(&err_msg, lang);
-            Html(build_register_html(
-                payload.plan.as_deref(),
-                Some(&localized),
-                lang,
-            ))
-            .into_response()
+            Html(build_register_html(Some(&localized), lang)).into_response()
         }
     }
 }
@@ -3197,62 +2741,6 @@ async fn handle_logout() -> Response {
         headers.insert(axum::http::header::SET_COOKIE, val);
     }
     (headers, Redirect::to("/")).into_response()
-}
-
-#[derive(Debug, Deserialize)]
-pub struct TestKeyPayload {
-    pub api_key: String,
-}
-
-#[derive(Serialize)]
-pub struct TestKeyResponse {
-    pub success: bool,
-    pub message: String,
-}
-
-async fn test_byok_key(
-    Path(_tenant_param): Path<String>,
-    Json(payload): Json<TestKeyPayload>,
-) -> impl IntoResponse {
-    if payload.api_key.trim().is_empty() {
-        return (
-            StatusCode::BAD_REQUEST,
-            Json(TestKeyResponse {
-                success: false,
-                message: "Klucz API nie może być pusty".to_string(),
-            }),
-        );
-    }
-
-    let url = format!(
-        "https://generativelanguage.googleapis.com/v1beta/models?key={}",
-        payload.api_key.trim()
-    );
-
-    let client = reqwest::Client::new();
-    match client.get(&url).send().await {
-        Ok(res) if res.status().is_success() => (
-            StatusCode::OK,
-            Json(TestKeyResponse {
-                success: true,
-                message: "Autoryzacja klucza API udana! Klucz jest aktywny.".to_string(),
-            }),
-        ),
-        Ok(res) => (
-            StatusCode::BAD_REQUEST,
-            Json(TestKeyResponse {
-                success: false,
-                message: format!("Serwer autoryzacji zwrócił błąd (status: {})", res.status()),
-            }),
-        ),
-        Err(e) => (
-            StatusCode::INTERNAL_SERVER_ERROR,
-            Json(TestKeyResponse {
-                success: false,
-                message: format!("Błąd sieci podczas testowania klucza: {}", e),
-            }),
-        ),
-    }
 }
 
 async fn get_flywheel_stats(
@@ -3438,71 +2926,15 @@ async fn render_tenant_dashboard(
         }
     };
 
-    let trial_days = config.trial_days_left();
-    let is_trial = config.is_trial_active();
-
-    let (trial_badge, status_heading, status_subtext) = if config.lifetime {
-        let plan_short = config
-            .plan
-            .display_name()
-            .split(" (")
-            .next()
-            .unwrap_or("Enterprise Deep AI");
-        (
-            r#"<span class="inline-flex items-center gap-1.5 px-2.5 py-1 rounded-full text-[11px] font-semibold bg-purple-500/15 text-purple-300 border border-purple-500/30"><span class="w-1.5 h-1.5 rounded-full bg-purple-400"></span>♾️ Lifetime License</span>"#,
-            format!("Dożywotni plan {}", plan_short),
-            "Pełny bezterminowy dostęp: Altanix Ultra Deep Reasoning™, nielimitowane repozytoria, AST, testy regresyjne i triage CVE.",
-        )
-    } else if is_trial {
-        (
-            r#"<span class="inline-flex items-center gap-1.5 px-2.5 py-1 rounded-full text-[11px] font-semibold bg-emerald-500/10 text-emerald-400 border border-emerald-500/20"><span class="w-1.5 h-1.5 rounded-full bg-emerald-400 animate-pulse"></span>14-Day Free Trial</span>"#,
-            format!("Pozostało {} dni darmowego okresu próbnego", trial_days),
-            "Wszystkie audyty AST, testy regresyjne i triage podatności CVE działają bez ograniczeń.",
-        )
-    } else if !config.trial_granted {
-        (
-            r#"<span class="inline-flex items-center gap-1.5 px-2.5 py-1 rounded-full text-[11px] font-semibold bg-amber-500/10 text-amber-400 border border-amber-500/20">Trial Wykorzystany</span>"#,
-            "Okres próbny powiązany z tym kontem został już zużyty".to_string(),
-            "Polityka Fair Use: aktywuj płatną subskrypcję, aby utrzymać automatyczny Code Review.",
-        )
-    } else {
-        (
-            r#"<span class="inline-flex items-center gap-1.5 px-2.5 py-1 rounded-full text-[11px] font-semibold bg-rose-500/10 text-rose-400 border border-rose-500/20">Trial Zakończony</span>"#,
-            "Twój darmowy okres próbny dobiegł końca".to_string(),
-            "Wybierz plan poniżej, aby utrzymać bramkę bezpieczeństwa w Pull Requestach.",
-        )
-    };
-
     let user_email_str = config
         .user_email
         .clone()
         .unwrap_or_else(|| "Konto lokalne (Brak e-maila)".to_string());
-    let plan_name_str = config.plan.display_name().to_string();
     let tenant_uuid_short = if config.tenant_id.len() >= 8 {
         &config.tenant_id[..8]
     } else {
         &config.tenant_id
     };
-    let trial_days_passed = (14 - trial_days).clamp(0, 14);
-    let (trial_pct, trial_footer_left, trial_footer_right) = if config.lifetime {
-        (
-            100,
-            "Status: Aktywna bezterminowo".to_string(),
-            "∞ Lifetime",
-        )
-    } else {
-        (
-            (trial_days_passed as f64 / 14.0 * 100.0) as u32,
-            format!("Darmowy okres: {} dni", trial_days),
-            "Maks. 14 dni",
-        )
-    };
-    let plan_slug = match config.plan {
-        TenantPlan::Enterprise => "enterprise",
-        TenantPlan::Starter => "starter",
-        _ => "team",
-    };
-    let checkout_email_param = config.user_email.as_deref().unwrap_or("");
 
     let _ = state.visit_tracker.record_visit("/dashboard", None).await;
 
@@ -3619,7 +3051,7 @@ async fn render_tenant_dashboard(
                         <span class="w-2 h-2 rounded-full bg-cyan-400"></span>
                         <span>org-{tenant_uuid_short}</span>
                     </div>
-                    <span class="px-2 py-0.5 text-[10px] uppercase font-bold tracking-wider rounded bg-indigo-500/10 text-indigo-300 border border-indigo-500/20">{plan_name}</span>
+                    <span class="px-2 py-0.5 text-[10px] uppercase font-bold tracking-wider rounded bg-indigo-500/10 text-indigo-300 border border-indigo-500/20">Self-hosted</span>
                 </div>
             </div>
 
@@ -3716,30 +3148,18 @@ async fn render_tenant_dashboard(
         <!-- 4 KARTY KPI / METRYK W STYLU LINEAR/VERCEL -->
         <div class="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-4">
             
-            <!-- Karta 1: Subskrypcja -->
+            <!-- Karta 1: Status instalacji -->
             <div class="card-surface rounded-xl p-5 shadow-lg space-y-3">
                 <div class="flex items-center justify-between text-xs text-slate-400">
-                    <span class="uppercase tracking-wider font-semibold text-[11px]">Subskrypcja</span>
-                    {trial_badge}
+                    <span class="uppercase tracking-wider font-semibold text-[11px]">Status</span>
+                    <span class="inline-flex items-center gap-1.5 px-2.5 py-1 rounded-full text-[11px] font-semibold bg-emerald-500/10 text-emerald-400 border border-emerald-500/20"><span class="w-1.5 h-1.5 rounded-full bg-emerald-400 animate-pulse"></span>Aktywna</span>
                 </div>
                 <div>
-                    <div class="text-xl font-bold text-white tracking-tight">{status_heading}</div>
-                    <div class="text-xs text-slate-400 mt-0.5">{status_subtext}</div>
+                    <div class="text-xl font-bold text-white tracking-tight">Bot aktywny</div>
+                    <div class="text-xs text-slate-400 mt-0.5">Każdy Pull Request w podłączonych repozytoriach jest analizowany automatycznie. Self-hosted Altanix nie ma planów ani limitów.</div>
                 </div>
-                <div class="space-y-1.5 pt-1">
-                    <div class="w-full bg-slate-800/80 rounded-full h-1.5 overflow-hidden">
-                        <div class="bg-gradient-to-r from-cyan-500 to-indigo-500 h-1.5 rounded-full" style="width: {trial_pct}%;"></div>
-                    </div>
-                    <div class="flex justify-between text-[10px] text-slate-500 font-mono">
-                        <span>{trial_footer_left}</span>
-                        <span>{trial_footer_right}</span>
-                    </div>
-                </div>
-                <div class="pt-1.5">
-                    <a href="/api/checkout/{plan_slug}?tenant_id={tenant_uuid}&email={checkout_email}" class="w-full py-2 px-3 rounded-lg bg-gradient-to-r from-cyan-500 to-teal-400 text-slate-950 font-bold text-xs hover:brightness-110 shadow-md shadow-cyan-500/20 transition flex items-center justify-center gap-1.5">
-                        <svg class="w-3.5 h-3.5" fill="none" stroke="currentColor" viewBox="0 0 24 24"><path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M13 10V3L4 14h7v7l9-11h-7z"/></svg>
-                        <span>⚡ Aktywuj / Zmień Plan (Stripe)</span>
-                    </a>
+                <div class="pt-1 text-[11px] text-slate-500 font-mono">
+                    Model wnioskowania: klucz skonfigurowany przez operatora serwera
                 </div>
             </div>
 
@@ -3820,24 +3240,20 @@ async fn render_tenant_dashboard(
                 <svg class="w-3.5 h-3.5 text-cyan-400" fill="none" stroke="currentColor" viewBox="0 0 24 24"><path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M19.428 15.428a2 2 0 00-1.022-.547l-2.387-.477a6 6 0 00-3.86.517l-.318.158a6 6 0 01-3.86.517L6.05 15.21a2 2 0 00-1.806.547M8 4h8l-1 1v5.172a2 2 0 00.586 1.414l5 5c1.26 1.26.367 3.414-1.415 3.414H4.828c-1.782 0-2.674-2.154-1.414-3.414l5-5A2 2 0 009 10.172V5L8 4z"/></svg>
                 <span>🧠 Baza Nauki (Data Flywheel)</span>
             </button>
-            <button onclick="switchTab('tab-billing')" id="btn-tab-billing" class="nav-tab px-3.5 py-1.5 rounded-lg text-xs font-semibold text-slate-400 hover:text-slate-200 border border-transparent transition flex items-center gap-2">
-                <svg class="w-3.5 h-3.5 text-emerald-400" fill="none" stroke="currentColor" viewBox="0 0 24 24"><path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M3 10h18M7 15h1m4 0h1m-7 4h12a3 3 0 003-3V8a3 3 0 00-3-3H6a3 3 0 00-3 3v8a3 3 0 003 3z"/></svg>
-                <span>💳 Plany & Płatności (Stripe)</span>
-            </button>
         </div>
 
         <!-- ZAKŁADKA 1: KONFIGURACJA AI, JĘZYK, REGUŁY -->
         <div id="tab-general" class="space-y-6">
 
-            <!-- SEKCJA 1: SILNIK AI I BYOK -->
+            <!-- SEKCJA 1: SILNIK AI -->
             <div class="card-surface rounded-2xl p-6 sm:p-8 space-y-6">
                 <div class="flex flex-col sm:flex-row sm:items-center justify-between gap-4 border-b border-white/[0.06] pb-5">
                     <div>
                         <h2 class="text-base sm:text-lg font-bold text-white flex items-center gap-2">
-                            <span>Silnik Sztucznej Inteligencji & Model BYOK</span>
+                            <span>Silnik Sztucznej Inteligencji</span>
                         </h2>
                         <p class="text-xs sm:text-sm text-slate-400 mt-1">
-                            Zarządzanie modelami wnioskowania oraz opcjonalną integracją prywatnych kluczy API.
+                            Model wnioskowania jest skonfigurowany globalnie przez operatora serwera (GEMINI_API_KEY lub LLM_BASE_URL).
                         </p>
                     </div>
                     <div class="inline-flex items-center gap-2 px-3 py-1 rounded-full text-xs font-semibold bg-emerald-500/10 text-emerald-400 border border-emerald-500/20 shrink-0">
@@ -3850,7 +3266,7 @@ async fn render_tenant_dashboard(
                 <div class="p-4 rounded-xl bg-gradient-to-r from-cyan-950/30 to-indigo-950/30 border border-cyan-500/20 text-xs sm:text-sm text-slate-300 space-y-1.5">
                     <div class="flex items-center gap-2 text-cyan-300 font-semibold">
                         <svg class="w-4 h-4" fill="none" stroke="currentColor" viewBox="0 0 24 24"><path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M5 13l4 4L19 7"/></svg>
-                        <span>Autonomiczny silnik w cenie subskrypcji</span>
+                        <span>Wbudowany silnik analizy</span>
                     </div>
                     <p class="text-slate-400 leading-relaxed text-xs">
                         Altanix posiada wbudowany, dedykowany silnik wnioskowania i audytu architektonicznego. Każdy Pull Request w połączonym repozytorium jest automatycznie analizowany od razu po instalacji bez potrzeby podawania zewnętrznych kluczy.
@@ -3865,10 +3281,10 @@ async fn render_tenant_dashboard(
                                 <span class="text-white font-bold text-sm flex items-center gap-1.5">
                                     <span>🔑</span> Twój Token Altanix API (ALTANIX_API_KEY)
                                 </span>
-                                <span class="text-[10px] font-mono px-2 py-0.5 rounded bg-emerald-500/10 text-emerald-400 border border-emerald-500/20 font-semibold">AI wliczone w abonament</span>
+                                <span class="text-[10px] font-mono px-2 py-0.5 rounded bg-emerald-500/10 text-emerald-400 border border-emerald-500/20 font-semibold">Klucz modelu po stronie serwera</span>
                             </div>
                             <p class="text-xs text-slate-400">
-                                Użyj tego klucza w <strong>GitHub Actions</strong> lub w <strong>Lokalnym CLI</strong>. Twój abonament pokrywa 100% kosztów wnioskowania autorskiego silnika Altanix Core™ – nie potrzebujesz żadnych zewnętrznych kont ani dodatkowych opłat!
+                                Użyj tego tokenu w <strong>GitHub Actions</strong> lub w <strong>Lokalnym CLI</strong>, aby wysyłać diffy do tego serwera. Wnioskowanie korzysta z klucza modelu skonfigurowanego przez operatora serwera.
                             </p>
                         </div>
                         <button onclick="copySnippet('altanixApiKeyVal', 'copyTokenBtn')" id="copyTokenBtn" class="px-4 py-2 rounded-lg bg-cyan-500/10 hover:bg-cyan-500/20 text-cyan-400 border border-cyan-500/30 font-semibold transition text-xs flex items-center gap-1.5 shrink-0">
@@ -3891,34 +3307,6 @@ async fn render_tenant_dashboard(
                                 <span class="text-cyan-400">💻</span> W Lokalnym CLI (Terminal):
                             </div>
                             <code class="text-slate-400 font-mono text-[10px] block">export ALTANIX_API_KEY="alt_live_{tenant_uuid}"</code>
-                        </div>
-                    </div>
-                </div>
-
-                <!-- Opcjonalne pola BYOK -->
-                <div class="space-y-4 pt-2">
-                    <div class="flex items-center justify-between">
-                        <div>
-                            <div class="text-xs sm:text-sm font-semibold text-slate-200">Opcjonalny Tryb Własnego Klucza (BYOK)</div>
-                            <div class="text-xs text-slate-500">Wypełnij tylko, jeśli Twoja organizacja wymaga bezpośredniego rozliczania z własnego konta dostawcy LLM.</div>
-                        </div>
-                        <span class="text-[10px] uppercase font-mono px-2 py-0.5 rounded bg-white/[0.04] text-slate-400 border border-white/[0.06]">Opcjonalne</span>
-                    </div>
-
-                    <div class="grid grid-cols-1 md:grid-cols-2 gap-4">
-                        <div class="space-y-1.5">
-                            <label class="block text-xs font-medium text-slate-300">Prywatny Klucz API (Primary Provider)</label>
-                            <div class="flex gap-2">
-                                <input id="geminiKey" type="password" placeholder="Pozostaw puste dla wbudowanego silnika..." class="code-input flex-1 px-3.5 py-2 rounded-lg bg-black/40 border border-white/[0.08] text-xs text-slate-200 placeholder-slate-600 focus:outline-none focus:border-cyan-500 focus:ring-1 focus:ring-cyan-500 transition" />
-                                <button onclick="testKey()" class="px-3.5 py-2 rounded-lg bg-white/[0.05] hover:bg-white/[0.1] text-xs font-semibold text-slate-300 border border-white/[0.08] transition shrink-0">Testuj</button>
-                            </div>
-                            <div id="testResult" class="text-xs font-mono"></div>
-                        </div>
-
-                        <div class="space-y-1.5">
-                            <label class="block text-xs font-medium text-slate-300">Zapasowy Klucz API (Secondary Provider)</label>
-                            <input id="openaiKey" type="password" placeholder="Pozostaw puste dla wbudowanego silnika..." class="code-input w-full px-3.5 py-2 rounded-lg bg-black/40 border border-white/[0.08] text-xs text-slate-200 placeholder-slate-600 focus:outline-none focus:border-cyan-500 focus:ring-1 focus:ring-cyan-500 transition" />
-                            <p class="text-[10px] text-slate-500">Opcjonalny klucz zapasowy dla infrastruktury enterprise.</p>
                         </div>
                     </div>
                 </div>
@@ -4213,93 +3601,6 @@ async fn render_tenant_dashboard(
             </div>
         </div>
 
-        <!-- ZAKŁADKA 5: PŁATNOŚCI STRIPE I PLANY SUBSKRYPCJI -->
-        <div id="tab-billing" class="space-y-6 hidden">
-            <div class="card-surface rounded-2xl p-6 sm:p-8 space-y-6">
-                <div class="flex flex-col sm:flex-row sm:items-center justify-between gap-4 border-b border-white/[0.06] pb-5">
-                    <div>
-                        <h2 class="text-base sm:text-lg font-bold text-white flex items-center gap-2">
-                            <span>💳 Subskrypcja i Zarządzanie Planem</span>
-                        </h2>
-                        <p class="text-xs sm:text-sm text-slate-400 mt-1">
-                            Wszystkie płatności są bezpiecznie obsługiwane przez <strong>Stripe Billing</strong> z natychmiastową aktywacją subskrypcji.
-                        </p>
-                    </div>
-                    <div class="inline-flex items-center gap-2 px-3 py-1 rounded-full text-xs font-semibold bg-cyan-500/10 text-cyan-400 border border-cyan-500/20 shrink-0">
-                        <span>Aktualny plan: <strong>{plan_name}</strong></span>
-                    </div>
-                </div>
-
-                <!-- 3 KARTY Z PLANAMI I LINKAMI STRIPE -->
-                <div class="grid grid-cols-1 md:grid-cols-3 gap-5">
-                    <!-- PLAN 1: STARTER OSS -->
-                    <div class="p-5 rounded-xl bg-slate-950/80 border border-slate-800 flex flex-col justify-between space-y-4">
-                        <div class="space-y-3">
-                            <span class="text-[10px] uppercase font-bold text-slate-400 tracking-wider">Solo & Open Source</span>
-                            <h3 class="text-lg font-bold text-white">Starter OSS</h3>
-                            <div class="text-2xl font-extrabold text-white">$10 <span class="text-xs text-slate-400 font-normal">/ miesiąc</span></div>
-                            <ul class="text-xs text-slate-300 space-y-2 border-t border-slate-800/80 pt-3">
-                                <li>✅ Do 3 repozytoriów</li>
-                                <li>✅ Wykrywanie bugów i wyścigów</li>
-                                <li>✅ Living Docs & Diagramy Mermaid</li>
-                                <li>✅ AI wliczone w abonament</li>
-                            </ul>
-                        </div>
-                        <a href="/api/checkout/starter?tenant_id={tenant_uuid}&email={checkout_email}" class="w-full py-2.5 rounded-lg border border-slate-700 hover:border-slate-500 text-xs font-semibold text-center text-slate-200 transition hover:bg-white/[0.04]">
-                            Wybierz Starter ($10/mc)
-                        </a>
-                    </div>
-
-                    <!-- PLAN 2: PRO TEAM (POLECANY) -->
-                    <div class="p-5 rounded-xl bg-slate-900/90 border-2 border-cyan-500 shadow-xl shadow-cyan-500/10 flex flex-col justify-between space-y-4 relative">
-                        <div class="absolute -top-3 left-1/2 -translate-x-1/2 bg-gradient-to-r from-cyan-500 to-teal-400 text-slate-950 font-bold text-[9px] uppercase px-2.5 py-0.5 rounded-full shadow">
-                            NAJPOPULARNIEJSZY
-                        </div>
-                        <div class="space-y-3">
-                            <span class="text-[10px] uppercase font-bold text-cyan-400 tracking-wider">Team SaaS</span>
-                            <h3 class="text-lg font-bold text-white">Pro Team</h3>
-                            <div class="text-2xl font-extrabold text-white">$20 <span class="text-xs text-slate-400 font-normal">/ dev / mc</span></div>
-                            <ul class="text-xs text-slate-200 space-y-2 border-t border-slate-800/80 pt-3">
-                                <li>✅ Nielimitowane repozytoria</li>
-                                <li>✅ Live Intel CVE (OSV.dev + KEV)</li>
-                                <li>✅ Testy regresyjne z mockami</li>
-                                <li>✅ Debounce i priorytetowa kolejka</li>
-                            </ul>
-                        </div>
-                        <a href="/api/checkout/team?tenant_id={tenant_uuid}&email={checkout_email}" class="w-full py-2.5 rounded-lg bg-gradient-to-r from-cyan-500 to-teal-400 text-slate-950 font-bold text-xs hover:brightness-110 shadow-lg shadow-cyan-500/20 text-center transition">
-                            Przejdź na Pro Team ($20/mc)
-                        </a>
-                    </div>
-
-                    <!-- PLAN 3: ENTERPRISE -->
-                    <div class="p-5 rounded-xl bg-slate-950/80 border border-purple-500/40 flex flex-col justify-between space-y-4">
-                        <div class="space-y-3">
-                            <span class="text-[10px] uppercase font-bold text-purple-400 tracking-wider">Duże Organizacje</span>
-                            <h3 class="text-lg font-bold text-white">Enterprise Deep AI</h3>
-                            <div class="text-2xl font-extrabold text-white">$50 <span class="text-xs text-slate-400 font-normal">/ dev / mc</span></div>
-                            <ul class="text-xs text-slate-300 space-y-2 border-t border-slate-800/80 pt-3">
-                                <li>✅ Silnik Altanix Ultra Deep Reasoning™</li>
-                                <li>✅ Prywatny klucz BYOK lub Managed AI</li>
-                                <li>✅ Dedykowany audyt architektoniczny</li>
-                                <li>✅ Wsparcie SLA 99.9% & Priorytet</li>
-                            </ul>
-                        </div>
-                        <a href="/api/checkout/enterprise?tenant_id={tenant_uuid}&email={checkout_email}" class="w-full py-2.5 rounded-lg border border-purple-500/40 hover:border-purple-400 text-purple-300 text-xs font-semibold text-center transition hover:bg-purple-950/20">
-                            Wybierz Enterprise ($50/mc)
-                        </a>
-                    </div>
-                </div>
-
-                <div class="p-4 rounded-xl bg-black/40 border border-white/[0.06] text-xs text-slate-400 flex flex-col sm:flex-row items-center justify-between gap-3">
-                    <div class="flex items-center gap-2">
-                        <svg class="w-4 h-4 text-emerald-400 shrink-0" fill="none" stroke="currentColor" viewBox="0 0 24 24"><path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M9 12l2 2 4-4m5.618-4.016A11.955 11.955 0 0112 2.944a11.955 11.955 0 01-8.618 3.04A12.02 12.02 0 003 9c0 5.591 3.824 10.29 9 11.622 5.176-1.332 9-6.03 9-11.622 0-1.042-.133-2.052-.382-3.016z"/></svg>
-                        <span>Płatności chronione 256-bitowym szyfrowaniem TLS Stripe. Obsługa kart Visa, Mastercard, BLIK, Apple Pay i Google Pay.</span>
-                    </div>
-                    <span class="text-[10px] text-slate-500 font-mono">Faktura VAT generowana automatycznie</span>
-                </div>
-            </div>
-        </div>
-
         <!-- KARTA KONTAKTU I WSPARCIA TWÓRCY (WIDOCZNA NA KAŻDEJ ZAKŁADCE) -->
         <div class="mt-8 p-5 sm:p-6 rounded-2xl bg-gradient-to-r from-cyan-950/30 via-slate-900/90 to-indigo-950/30 border border-cyan-500/25 flex flex-col sm:flex-row items-start sm:items-center justify-between gap-4 shadow-lg shadow-cyan-950/10">
             <div class="flex items-start sm:items-center gap-3.5">
@@ -4312,7 +3613,7 @@ async fn render_tenant_dashboard(
                         <span class="text-[10px] font-mono px-2 py-0.5 rounded bg-cyan-500/10 text-cyan-300 border border-cyan-500/20">Direct Founder Support</span>
                     </div>
                     <p class="text-xs text-slate-400">
-                        Napisz bezpośrednio do twórcy Altanix — pomożemy z podpięciem repozytorium, konfiguracją CI/CD, regułami bezpieczeństwa lub indywidualnym planem:
+                        Napisz bezpośrednio do twórcy Altanix — pomożemy z podpięciem repozytorium, konfiguracją CI/CD, regułami bezpieczeństwa lub konfiguracją modelu:
                         <a href="mailto:maciej@altanix.dev?subject=Altanix%20Support%20(org-{tenant_uuid_short})" class="text-cyan-400 hover:text-cyan-300 font-mono font-semibold underline decoration-cyan-500/40 ml-1">maciej@altanix.dev</a>
                     </p>
                 </div>
@@ -4341,7 +3642,7 @@ async fn render_tenant_dashboard(
 
         // Tab handling
         function switchTab(tabId) {{
-            const tabs = ['tab-general', 'tab-badge', 'tab-activity', 'tab-flywheel', 'tab-billing'];
+            const tabs = ['tab-general', 'tab-badge', 'tab-activity', 'tab-flywheel'];
             tabs.forEach(id => {{
                 const el = document.getElementById(id);
                 if (el) el.classList.add('hidden');
@@ -4460,33 +3761,7 @@ async fn render_tenant_dashboard(
 
         updateBadge();
 
-        async function testKey() {{
-            const key = document.getElementById('geminiKey').value;
-            const resDiv = document.getElementById('testResult');
-            resDiv.innerHTML = '<span class="text-slate-400">Testowanie połączenia...</span>';
-
-            try {{
-                const resp = await fetch('/api/tenants/' + tenantId + '/test-key', {{
-                    method: 'POST',
-                    headers: {{ 'Content-Type': 'application/json' }},
-                    body: JSON.stringify({{ api_key: key }})
-                }});
-                const data = await resp.json();
-                if (data.success) {{
-                    resDiv.innerHTML = '<span class="text-emerald-400">✓ ' + data.message + '</span>';
-                    showToast('Klucz API poprawny!');
-                }} else {{
-                    resDiv.innerHTML = '<span class="text-rose-400">✕ ' + data.message + '</span>';
-                    showToast('Niepoprawny klucz API', false);
-                }}
-            }} catch (e) {{
-                resDiv.innerHTML = '<span class="text-rose-400">✕ Błąd połączenia z serwerem Altanix</span>';
-            }}
-        }}
-
         async function saveConfig() {{
-            const gemini = document.getElementById('geminiKey').value;
-            const openai = document.getElementById('openaiKey').value;
             const lang = document.getElementById('tenantLanguage').value;
             const conf = parseFloat(document.getElementById('confidenceScore').value);
             const rules = document.getElementById('customRules').value.split('\n').filter(r => r.trim().length > 0);
@@ -4494,9 +3769,6 @@ async fn render_tenant_dashboard(
             const payload = {{
                 tenant_id: tenantId,
                 name: 'Organization ' + tenantId.substring(0, 8),
-                plan: 'ENTERPRISE',
-                gemini_api_key: gemini ? gemini : null,
-                openai_api_key: openai ? openai : null,
                 custom_security_rules: rules,
                 min_confidence_score: conf,
                 language: lang
@@ -4529,16 +3801,7 @@ async fn render_tenant_dashboard(
         tenant_uuid_short = tenant_uuid_short,
         min_conf = config.min_confidence_score,
         current_lang = config.language,
-        trial_badge = trial_badge,
-        status_heading = status_heading,
-        status_subtext = status_subtext,
         user_email = user_email_str,
-        plan_name = plan_name_str,
-        trial_footer_left = trial_footer_left,
-        trial_footer_right = trial_footer_right,
-        trial_pct = trial_pct,
-        plan_slug = plan_slug,
-        checkout_email = checkout_email_param,
         en_sel = en_sel,
         pl_sel = pl_sel,
         de_sel = de_sel,
@@ -4919,47 +4182,6 @@ mod tests {
     }
 
     #[test]
-    fn test_stripe_signature_verification() {
-        let secret = "whsec_testsecret123456789";
-        let timestamp = "1614272183";
-        let body = br#"{"type":"checkout.session.completed"}"#;
-
-        let mut payload = Vec::new();
-        payload.extend_from_slice(timestamp.as_bytes());
-        payload.push(b'.');
-        payload.extend_from_slice(body);
-
-        let mut mac = HmacSha256::new_from_slice(secret.as_bytes()).unwrap();
-        mac.update(&payload);
-        let result = mac.finalize();
-        let hex_sig = hex::encode(result.into_bytes());
-
-        let valid_header = format!("t={},v1={}", timestamp, hex_sig);
-        assert!(verify_stripe_signature(secret, body, Some(&valid_header)));
-
-        // Test multiple keys (webhook secret rotation)
-        let multi_secrets = format!("whsec_oldkey123,{},whsec_other456", secret);
-        assert!(verify_stripe_signature(
-            &multi_secrets,
-            body,
-            Some(&valid_header)
-        ));
-
-        let invalid_header = format!("t={},v1=wrongsignaturedeadbeef", timestamp);
-        assert!(!verify_stripe_signature(
-            secret,
-            body,
-            Some(&invalid_header)
-        ));
-
-        assert!(!verify_stripe_signature(
-            "whsec_another",
-            body,
-            Some(&valid_header)
-        ));
-    }
-
-    #[test]
     fn test_audit_request_payload_deserialization() {
         let json_data = r#"{
             "repo_url": "https://github.com/test-org/test-repo",
@@ -5006,20 +4228,18 @@ mod tests {
     #[test]
     fn test_auth_pages_all_languages() {
         // 1. English Registration & Login
-        let reg_en = build_register_html(Some("team"), None, crate::landing::Lang::En);
+        let reg_en = build_register_html(None, crate::landing::Lang::En);
         assert!(reg_en.contains("lang=\"en\""));
         assert!(reg_en.contains("Organization Registration"));
-        assert!(
-            reg_en.contains("Create account &amp; start 14-day trial")
-                || reg_en.contains("Create account & start 14-day trial")
-        );
-        assert!(reg_en.contains("One-time 14-Day Free Trial"));
+        assert!(reg_en.contains("Create account"));
+        // A self-hosted registration page carries no plans, trials or prices.
+        assert!(!reg_en.contains("trial"));
+        assert!(!reg_en.contains("name=\"plan\""));
         assert!(reg_en.contains("/register/en"));
         assert!(reg_en.contains("/register/pl"));
         assert!(reg_en.contains("/register/de"));
         assert!(reg_en.contains("/login/en"));
         assert!(reg_en.contains("name=\"lang\" value=\"en\""));
-        assert!(reg_en.contains("checked")); // team plan checked
 
         let login_en = build_login_html(
             Some("Nieprawidłowy adres e-mail lub hasło"),
@@ -5033,11 +4253,11 @@ mod tests {
         assert!(login_en.contains("name=\"lang\" value=\"en\""));
 
         // 2. Polish Registration & Login
-        let reg_pl = build_register_html(Some("starter"), None, crate::landing::Lang::Pl);
+        let reg_pl = build_register_html(None, crate::landing::Lang::Pl);
         assert!(reg_pl.contains("lang=\"pl\""));
         assert!(reg_pl.contains("Rejestracja Organizacji"));
-        assert!(reg_pl.contains("Utwórz konto i odbierz 14 dni dostępu"));
-        assert!(reg_pl.contains("Jednorazowy okres próbny"));
+        assert!(reg_pl.contains("Utwórz konto"));
+        assert!(!reg_pl.contains("okres próbny"));
         assert!(reg_pl.contains("/login/pl"));
         assert!(reg_pl.contains("name=\"lang\" value=\"pl\""));
 
@@ -5052,14 +4272,11 @@ mod tests {
         assert!(login_pl.contains("/register/pl"));
 
         // 3. German Registration & Login
-        let reg_de = build_register_html(Some("enterprise"), None, crate::landing::Lang::De);
+        let reg_de = build_register_html(None, crate::landing::Lang::De);
         assert!(reg_de.contains("lang=\"de\""));
         assert!(reg_de.contains("Unternehmensregistrierung"));
-        assert!(
-            reg_de.contains("Konto erstellen &amp; 14 Tage testen")
-                || reg_de.contains("Konto erstellen & 14 Tage testen")
-        );
-        assert!(reg_de.contains("Einmalige 14-tägige Testphase"));
+        assert!(reg_de.contains("Konto erstellen"));
+        assert!(!reg_de.contains("Testphase"));
         assert!(reg_de.contains("/login/de"));
         assert!(reg_de.contains("name=\"lang\" value=\"de\""));
 

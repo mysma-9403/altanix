@@ -4,19 +4,23 @@ name: Altanix review
 on:
   pull_request:
     types: [opened, synchronize, reopened, ready_for_review]
+  issue_comment:
+    types: [created]
 
 permissions:
   contents: read
   pull-requests: write
+  issues: write
   security-events: write
 
 concurrency:
-  group: altanix-review-${{ github.event.pull_request.number }}
-  cancel-in-progress: true
+  group: altanix-review-${{ github.event.pull_request.number || github.event.issue.number }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
 
 jobs:
   review:
     name: Review this pull request
+    if: ${{ github.event_name != 'issue_comment' || (github.event.issue.pull_request && startsWith(github.event.comment.body, '/altanix')) }}
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v7
@@ -34,3 +38,4 @@ jobs:
           language: en
           fail_on: critical
           upload_sarif: true
+          labels: true

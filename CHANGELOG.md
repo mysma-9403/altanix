@@ -6,6 +6,8 @@ All notable changes to this project are documented here. The format follows
 
 ## [Unreleased]
 
+## [0.6.0] - 2026-12-27
+
 ### Changed
 - The HTML report fits a phone: single column, tables become labelled cards, code blocks
   scroll, a light theme follows the system setting, and severity chips sit above the findings.

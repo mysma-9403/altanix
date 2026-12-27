@@ -2,7 +2,7 @@
 #
 #   repos:
 #     - repo: https://github.com/mysma-9403/altanix
-#       rev: v0.5.0
+#       rev: v0.6.0
 #       hooks:
 #         - id: altanix
 #
